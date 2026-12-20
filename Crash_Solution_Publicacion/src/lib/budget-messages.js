@@ -2,6 +2,14 @@ import { formatCuit } from './workshop-profile.js'
 import {
   VALID_BUDGET_MODES,
   VALID_PAINT_TYPES,
+  FALLBACK_BUDGET_CATEGORY,
+  BUDGET_CATEGORIES,
+  MANUAL_BUDGET_CATEGORIES,
+  normalizeBudgetCategory,
+  getBudgetCategoryLabel,
+  resolveQuoteLineCategory,
+  groupNonChapaPinturaQuoteLines,
+  getActiveSummaryQuoteLines,
   resolveBudgetMode,
   normalizeSummaryBudget,
   normalizePaintType,
@@ -15,12 +23,22 @@ import {
   buildSummaryPresentationLines,
   computeBudgetTotalsByMode,
   checkBudgetModesConsistency,
-  formatArQuantity
+  formatArQuantity,
+  formatUnitForQuantity,
+  formatQuantityWithUnit
 } from './piece-budget.js'
 
 export {
   VALID_BUDGET_MODES,
   VALID_PAINT_TYPES,
+  FALLBACK_BUDGET_CATEGORY,
+  BUDGET_CATEGORIES,
+  MANUAL_BUDGET_CATEGORIES,
+  normalizeBudgetCategory,
+  getBudgetCategoryLabel,
+  resolveQuoteLineCategory,
+  groupNonChapaPinturaQuoteLines,
+  getActiveSummaryQuoteLines,
   resolveBudgetMode,
   normalizeSummaryBudget,
   normalizePaintType,
@@ -34,11 +52,14 @@ export {
   buildSummaryPresentationLines,
   computeBudgetTotalsByMode,
   checkBudgetModesConsistency,
-  formatArQuantity
+  formatArQuantity,
+  formatUnitForQuantity,
+  formatQuantityWithUnit
 }
 
 const toSafeNumber = v => (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0)
 const toBounded = (v, min, max) => Math.min(max, Math.max(min, toSafeNumber(v)))
+const getQuoteLineDescription = q => String(q?.description || q?.piece || q?.pieceName || '').trim()
 
 export function formatArsCurrency(value) {
   return new Intl.NumberFormat('es-AR', {
@@ -54,6 +75,21 @@ export function getVehicleYear(rec = {}) {
   if (!rec || typeof rec !== 'object') return ''
   const raw = rec.anio ?? rec['año'] ?? rec.year ?? ''
   return String(raw).trim()
+}
+
+/**
+ * Formatea la descripción del vehículo (marca, modelo y año si están disponibles)
+ * sin repetir la patente ni inventar datos. Si no hay marca ni modelo, devuelve 'No especificado'.
+ */
+export function formatVehicleDisplayLabel(rec = {}) {
+  if (!rec || typeof rec !== 'object') return 'No especificado'
+  const makeModel = [rec.marca, rec.modelo]
+    .map(v => String(v ?? '').trim())
+    .filter(Boolean)
+    .join(' ')
+  if (!makeModel) return 'No especificado'
+  const yearStr = getVehicleYear(rec)
+  return yearStr ? `${makeModel} ${yearStr}` : makeModel
 }
 
 export function formatIsoDateAr(isoDate) {
@@ -101,20 +137,18 @@ export function validateBudgetForDelivery(job, options = {}) {
 
   if (mode === 'summary') {
     const sb = normalizeSummaryBudget(job?.summaryBudget)
-    const manualLines = (Array.isArray(job?.quote) ? job.quote : []).filter(
-      q => !describeQuoteLine(q).isInspectionPiece
-    )
+    const activeLines = getActiveSummaryQuoteLines(job)
     const hasChapa = sb.chapaDays > 0
     const hasPintura = sb.pinturaPanels > 0
-    const hasManual = manualLines.length > 0
+    const hasActiveOther = activeLines.length > 0
 
-    if (!hasChapa && !hasPintura && !hasManual) {
+    if (!hasChapa && !hasPintura && !hasActiveOther) {
       return {
         valid: false,
         error: 'En el modo resumido, ingresá la cantidad de días de chapa, paños de pintura o agregá al menos un repuesto o trabajo.'
       }
     }
-    if (manualLines.some(q => !String(q?.description || '').trim() || !toSafeNumber(q?.qty))) {
+    if (activeLines.some(q => !getQuoteLineDescription(q) || !toSafeNumber(q?.qty))) {
       return {
         valid: false,
         error: 'Completá la descripción y una cantidad mayor a 0 en cada repuesto u otro trabajo.'
@@ -124,7 +158,7 @@ export function validateBudgetForDelivery(job, options = {}) {
   }
 
   const quoteLines = Array.isArray(job?.quote) ? job.quote : []
-  if (!quoteLines.length || quoteLines.some(q => !String(q?.description || '').trim() || !toSafeNumber(q?.qty))) {
+  if (!quoteLines.length || quoteLines.some(q => !getQuoteLineDescription(q) || !toSafeNumber(q?.qty))) {
     return {
       valid: false,
       error: 'Agregá al menos un trabajo o repuesto y completá su descripción y cantidad.'
@@ -186,18 +220,7 @@ export function buildBudgetWhatsappMessage(job = {}, shop = {}, options = {}) {
 
   const yearStr = getVehicleYear(job?.rec)
   const plateStr = String(job?.rec?.patente || '').trim().toUpperCase()
-  const makeModelStr = [job?.rec?.marca, job?.rec?.modelo]
-    .map(v => String(v || '').trim())
-    .filter(Boolean)
-    .join(' ')
-
-  const vehicleLabel = [
-    makeModelStr,
-    yearStr,
-    plateStr ? `(${plateStr})` : ''
-  ]
-    .filter(Boolean)
-    .join(' ')
+  const vehicleLabel = formatVehicleDisplayLabel(job?.rec)
 
   const mode = resolveBudgetMode(job, options?.mode || null)
   const t = computeBudgetTotals(job, { mode })
@@ -212,22 +235,44 @@ export function buildBudgetWhatsappMessage(job = {}, shop = {}, options = {}) {
       ? buildSummaryPresentationLines(job)
           .map(item => {
             if (item.isSummaryLine) {
-              return `- ${item.displayDescription} (${formatArQuantity(item.qty)} ${item.unit} x ${formatArsCurrency(item.price)}): ${formatArsCurrency(item.subtotal)}`
+              const qtyLabel = item.qtyWithUnit || formatQuantityWithUnit(item.qty, item.unit)
+              return `- ${item.displayDescription} (${qtyLabel} x ${formatArsCurrency(item.price)}): ${formatArsCurrency(item.subtotal)}`
             }
+            if (item.isCategoryGroup) {
+              const groupHeader = `*${item.categoryLabel} (Subtotal: ${formatArsCurrency(item.subtotal)}):*`
+              const subLines = (Array.isArray(item.items) ? item.items : []).map(subItem => {
+                const subDesc = String(subItem.displayDescription || subItem.description || '')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                const subQty = toSafeNumber(subItem.qty)
+                const subPrice = toSafeNumber(subItem.price)
+                const subUnit = String(subItem.unit || '').trim()
+                const qtyLabel =
+                  subQty !== 1
+                    ? subUnit
+                      ? ` (${formatQuantityWithUnit(subQty, subUnit)} x ${formatArsCurrency(subPrice)})`
+                      : ` (${formatArQuantity(subQty)} x ${formatArsCurrency(subPrice)})`
+                    : ''
+                return `- ${subDesc}${qtyLabel}: ${formatArsCurrency(subItem.subtotal)}`
+              })
+              return [groupHeader, ...subLines].join('\n')
+            }
+            const desc = String(item.displayDescription || item.description || '').replace(/\s+/g, ' ').trim()
             const qtyLabel = item.qty !== 1 ? ` (${formatArQuantity(item.qty)} x ${formatArsCurrency(item.price)})` : ''
-            return `- ${item.displayDescription}${qtyLabel}: ${formatArsCurrency(item.subtotal)}`
+            return `- ${desc}${qtyLabel}: ${formatArsCurrency(item.subtotal)}`
           })
           .join('\n')
       : (job?.quote || [])
           .map(q => {
             const info = describeQuoteLine(q)
             if (info.isInspectionPiece || q?.unit || q?.workType) {
-              return `- ${info.displayDescription} (${formatArQuantity(info.qty)} ${info.unit} x ${formatArsCurrency(info.price)}): ${formatArsCurrency(info.subtotal)}`
+              const qtyLabel = info.qtyWithUnit || formatQuantityWithUnit(info.qty, info.unit)
+              return `- ${info.displayDescription} (${qtyLabel} x ${formatArsCurrency(info.price)}): ${formatArsCurrency(info.subtotal)}`
             }
             const qty = toSafeNumber(q.qty)
             const unitPrice = toSafeNumber(q.price)
             const lineTotal = qty * unitPrice
-            const desc = String(q.description || '').replace(/\s+/g, ' ').trim()
+            const desc = getQuoteLineDescription(q).replace(/\s+/g, ' ').trim()
             const qtyLabel = qty !== 1 ? ` (${formatArQuantity(qty)} x ${formatArsCurrency(unitPrice)})` : ''
             return `- ${desc}${qtyLabel}: ${formatArsCurrency(lineTotal)}`
           })
@@ -260,16 +305,21 @@ export function buildBudgetWhatsappMessage(job = {}, shop = {}, options = {}) {
   ]
 
   const totalsLines = []
-  if (t.chapaCount > 0 || t.chapaSubtotal > 0) {
-    totalsLines.push(`Resumen Chapa (${formatArQuantity(t.chapaDays)} días): ${formatArsCurrency(t.chapaSubtotal)}`)
+  const nonChapaGroups = (Array.isArray(t.nonChapaPinturaGroups) ? t.nonChapaPinturaGroups : []).filter(
+    grp => grp && (grp.itemCount > 0 || grp.subtotal > 0)
+  )
+  const hasChapaTotal = t.chapaCount > 0 || t.chapaSubtotal > 0
+  const hasPinturaTotal = t.pinturaCount > 0 || t.pinturaSubtotal > 0
+  if (hasChapaTotal) {
+    totalsLines.push(`Resumen Chapa (${formatQuantityWithUnit(t.chapaDays, 'días')}): ${formatArsCurrency(t.chapaSubtotal)}`)
   }
-  if (t.pinturaCount > 0 || t.pinturaSubtotal > 0) {
-    totalsLines.push(`Resumen Pintura (${formatArQuantity(t.pinturaPanels)} paños): ${formatArsCurrency(t.pinturaSubtotal)}`)
+  if (hasPinturaTotal) {
+    totalsLines.push(`Resumen Pintura (${formatQuantityWithUnit(t.pinturaPanels, 'paños')}): ${formatArsCurrency(t.pinturaSubtotal)}`)
   }
-  if (t.otherSubtotal > 0 && (t.chapaCount > 0 || t.pinturaCount > 0)) {
-    totalsLines.push(`Otros trabajos / repuestos: ${formatArsCurrency(t.otherSubtotal)}`)
+  for (const grp of nonChapaGroups) {
+    totalsLines.push(`${grp.categoryLabel}: ${formatArsCurrency(grp.subtotal)}`)
   }
-  if (t.discount > 0 || t.tax > 0 || t.chapaCount > 0 || t.pinturaCount > 0) {
+  if (t.discount > 0 || t.tax > 0 || hasChapaTotal || hasPinturaTotal || nonChapaGroups.length > 0) {
     totalsLines.push(`Subtotal: ${formatArsCurrency(t.subtotal)}`)
   }
   if (t.discount > 0) {
@@ -299,7 +349,9 @@ export function buildBudgetWhatsappMessage(job = {}, shop = {}, options = {}) {
   return sections
     .join('\n\n')
     .replace(/[\t\u00A0\u202F]+/g, ' ')
+    .replace(/\u2212/g, '-')
     .replace(/\uFFFD/g, '')
+    .replace(/[\uD800-\uDFFF]/g, '')
     .normalize('NFC')
 }
 

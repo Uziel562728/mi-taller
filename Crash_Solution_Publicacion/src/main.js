@@ -79,7 +79,11 @@ import {
   getWorkshopSettings,
   saveWorkshopSettings
 } from './lib/settings.js'
-import { openWhatsappWithBudgetText } from './lib/budget-messages.js'
+import {
+  openWhatsappWithBudgetText,
+  formatVehicleDisplayLabel,
+  getVehicleYear
+} from './lib/budget-messages.js'
 import * as budgetDeliveryStaticModule from './lib/budget-delivery.js'
 import {
   saveOfflineJob,
@@ -119,6 +123,14 @@ import {
   normalizePaintType,
   resolvePaintType,
   resolveBudgetObservations,
+  FALLBACK_BUDGET_CATEGORY,
+  BUDGET_CATEGORIES,
+  MANUAL_BUDGET_CATEGORIES,
+  normalizeBudgetCategory,
+  getBudgetCategoryLabel,
+  resolveQuoteLineCategory,
+  groupNonChapaPinturaQuoteLines,
+  getActiveSummaryQuoteLines,
   normalizeWorkIntervention,
   describeQuoteLine,
   syncBudgetFromInspection,
@@ -127,7 +139,9 @@ import {
   buildSummaryPresentationLines,
   computeBudgetTotalsByMode,
   checkBudgetModesConsistency,
-  formatArQuantity
+  formatArQuantity,
+  formatUnitForQuantity,
+  formatQuantityWithUnit
 } from './lib/piece-budget.js'
 
 export {
@@ -146,6 +160,14 @@ export {
   normalizePaintType,
   resolvePaintType,
   resolveBudgetObservations,
+  FALLBACK_BUDGET_CATEGORY,
+  BUDGET_CATEGORIES,
+  MANUAL_BUDGET_CATEGORIES,
+  normalizeBudgetCategory,
+  getBudgetCategoryLabel,
+  resolveQuoteLineCategory,
+  groupNonChapaPinturaQuoteLines,
+  getActiveSummaryQuoteLines,
   normalizeWorkIntervention,
   describeQuoteLine,
   syncBudgetFromInspection,
@@ -160,6 +182,9 @@ export {
   prepareInitialAuthCallbackInWindow,
   getCapturedInitialCallback,
   clearCapturedInitialCallback,
+  formatUnitForQuantity,
+  formatQuantityWithUnit,
+  formatVehicleDisplayLabel,
   establishAndVerifyCallbackSession,
   markTokenConsumed,
   isTokenAlreadyConsumed,
@@ -181,6 +206,14 @@ if (typeof window !== 'undefined') {
     normalizePaintType,
     resolvePaintType,
     resolveBudgetObservations,
+    FALLBACK_BUDGET_CATEGORY,
+    BUDGET_CATEGORIES,
+    MANUAL_BUDGET_CATEGORIES,
+    normalizeBudgetCategory,
+    getBudgetCategoryLabel,
+    resolveQuoteLineCategory,
+    groupNonChapaPinturaQuoteLines,
+    getActiveSummaryQuoteLines,
     normalizeWorkIntervention,
     describeQuoteLine,
     syncBudgetFromInspection,
@@ -189,7 +222,10 @@ if (typeof window !== 'undefined') {
     buildSummaryPresentationLines,
     computeBudgetTotalsByMode,
     checkBudgetModesConsistency,
-    formatArQuantity
+    formatArQuantity,
+    formatUnitForQuantity,
+    formatQuantityWithUnit,
+    formatVehicleDisplayLabel
   })
 }
 
@@ -4206,7 +4242,7 @@ function syncActiveJobFromDom() {
       line[field] = el.value
     }
     if (line.sourceKey) {
-      j.pieceQuotes[line.sourceKey] = {
+      const nextPieceQuote = {
         ...(j.pieceQuotes[line.sourceKey] || {}),
         qty: Math.max(0, Number(line.qty) || 0),
         price: Math.max(0, Number(line.price) || 0),
@@ -4226,12 +4262,13 @@ function syncActiveJobFromDom() {
   const mode = resolveBudgetMode(j)
   const sb = normalizeSummaryBudget(j.summaryBudget)
   const hasSummaryValues = mode === 'summary' && (sb.chapaDays > 0 || sb.pinturaPanels > 0)
-  const validLines = j.quote.filter(q => String(q?.description || '').trim() && (Number(q?.qty) || 0) > 0)
+  const getLineLabel = q => String(q?.description || q?.piece || q?.pieceName || '').trim()
+  const validLines = j.quote.filter(q => getLineLabel(q) && (Number(q?.qty) || 0) > 0)
   if ((validLines.length > 0 || hasSummaryValues) && validLines.length < j.quote.length) {
     const nextQuote = j.quote.filter(q => {
       const info = describeQuoteLine(q)
       if (info.isInspectionPiece) return true
-      return Boolean(String(q?.description || '').trim() || (Number(q?.price) || 0) > 0)
+      return Boolean(getLineLabel(q) || (Number(q?.price) || 0) > 0)
     })
     if (nextQuote.length !== j.quote.length) {
       j.quote = nextQuote
@@ -4294,27 +4331,39 @@ function validateBudgetBeforeAction() {
         reason = 'Completá la patente del vehículo en el Paso 1 (Recepción) antes de entregar el presupuesto.'
       } else if (mode === 'summary') {
         const sb = normalizeSummaryBudget(j.summaryBudget)
-        const manualLines = (Array.isArray(j.quote) ? j.quote : []).filter(q => !describeQuoteLine(q).isInspectionPiece)
-        if (!sb.chapaDays && !sb.pinturaPanels && !manualLines.length) {
+        const activeSummaryLines = getActiveSummaryQuoteLines(j)
+        const getLineLabel = q => String(q?.description || q?.piece || q?.pieceName || '').trim()
+        if (!sb.chapaDays && !sb.pinturaPanels && !activeSummaryLines.length) {
           reason = 'En el modo resumido, ingresá los días de chapa, paños de pintura o agregá al menos un repuesto o trabajo.'
-        } else if (manualLines.some(q => !String(q?.description || '').trim() || !(Number(q?.qty) > 0))) {
+        } else if (activeSummaryLines.some(q => !getLineLabel(q) || !(Number(q?.qty) > 0))) {
           reason = 'Completá la descripción y una cantidad mayor a 0 en cada repuesto u otro trabajo.'
         } else {
           reason = 'Se canceló la entrega porque hay tarifas o trabajos con precio $ 0.'
         }
       } else if (!Array.isArray(j.quote) || !j.quote.length) {
         reason = 'Agregá al menos un trabajo o repuesto al presupuesto antes de descargarlo o enviarlo.'
-      } else if (j.quote.some(q => !String(q?.description || '').trim() || !(Number(q?.qty) > 0))) {
+      } else if (
+        j.quote.some(
+          q => !String(q?.description || q?.piece || q?.pieceName || '').trim() || !(Number(q?.qty) > 0)
+        )
+      ) {
         reason = 'Cada renglón del presupuesto necesita una descripción y una cantidad mayor a 0.'
       } else {
         reason = 'Se canceló la entrega porque hay renglones con precio $ 0. Completá el precio unitario o confirmá la entrega.'
       }
     }
-    const emptyDescInput = Array.from(document.querySelectorAll('#quoteLines input[data-field="description"]')).find(
-      el => !String(el.value || '').trim()
-    )
+    const isUntouchedSummaryInspectionLine = el => {
+      if (mode !== 'summary') return false
+      const line = j.quote?.[Number(el.dataset.line)]
+      if (!line) return false
+      const info = describeQuoteLine(line)
+      return info.isInspectionPiece && info.qty === 0 && info.price === 0
+    }
+    const emptyDescInput = Array.from(
+      document.querySelectorAll('#quoteLines input[data-field="description"]:not([type="hidden"])')
+    ).find(el => !isUntouchedSummaryInspectionLine(el) && !String(el.value || '').trim())
     const invalidQtyInput = Array.from(document.querySelectorAll('#quoteLines input[data-field="qty"]')).find(
-      el => !(Number(el.value) > 0)
+      el => !isUntouchedSummaryInspectionLine(el) && !(Number(el.value) > 0)
     )
     if (emptyDescInput) {
       markFieldError(emptyDescInput, 'Ingresá la descripción del trabajo o repuesto.')
@@ -4537,8 +4586,25 @@ export function wireNavigationPersistence() {
   if (typeof origRenderInspection === 'function') {
     window.renderInspection = function (...args) {
       const res = origRenderInspection.apply(this, args)
+    const hasExplicitCategory =
+      line.category !== undefined && line.category !== null && String(line.category).trim() !== ''
+    const hasExplicitUnit =
+      line.unit !== undefined && line.unit !== null && String(line.unit).trim() !== ''
       restorePieceDomStateAfterRender()
       return res
+    } else if (field === 'category') {
+      const existingNorm = hasExplicitCategory ? normalizeBudgetCategory(line.category) : null
+      const nextNorm = normalizeBudgetCategory(el.value)
+      if (
+        el.dataset.userModified === 'true' ||
+        (hasExplicitCategory && existingNorm !== null && nextNorm !== existingNorm)
+      ) {
+        line.category = el.value ?? ''
+      }
+    } else if (field === 'unit') {
+      if (el.dataset.userModified === 'true' || (hasExplicitUnit && el.value !== line.unit)) {
+        line.unit = el.value ?? ''
+      }
     }
   }
 
@@ -4557,6 +4623,12 @@ export function wireNavigationPersistence() {
         persistCurrentNavigationState({ activePieceKey: key })
       }
     }
+      if (line.category !== undefined && line.category !== null && String(line.category).trim() !== '') {
+        nextPieceQuote.category = String(line.category)
+      } else {
+        delete nextPieceQuote.category
+      }
+      j.pieceQuotes[line.sourceKey] = nextPieceQuote
     pieceListEl.addEventListener('click', recordPieceInteraction)
     pieceListEl.addEventListener('input', recordPieceInteraction)
     pieceListEl.addEventListener('focusin', recordPieceInteraction)
@@ -4716,19 +4788,38 @@ export function wireEnhancedBudgetAndSettings() {
       const rowsHtml =
         mode === 'summary'
           ? buildSummaryPresentationLines(j)
-              .map(
-                row =>
-                  `<tr><td>${esc(row.displayDescription)}</td><td>${esc(row.qtyWithUnit)}</td><td>${moneyFn(
-                    row.price
-                  )}</td><td>${moneyFn(row.subtotal)}</td></tr>`
-              )
+              .map(row => {
+                if (row.isCategoryGroup) {
+                  const headerRow = `<tr class="pdf-category-row"><td><b>${esc(
+                    row.categoryLabel || row.displayDescription
+                  )}</b></td><td>${esc(row.qtyWithUnit)}</td><td>-</td><td><b>${moneyFn(
+                    row.subtotal
+                  )}</b></td></tr>`
+                  const detailRows = (row.items || [])
+                    .map(
+                      item =>
+                        `<tr class="pdf-category-detail"><td>${esc(item.displayDescription)}</td><td>${esc(
+                          item.qtyWithUnit
+                        )}</td><td>${moneyFn(item.price)}</td><td>${moneyFn(item.subtotal)}</td></tr>`
+                    )
+                    .join('')
+                  return headerRow + detailRows
+                }
+                return `<tr><td>${esc(row.displayDescription)}</td><td>${esc(row.qtyWithUnit)}</td><td>${moneyFn(
+                  row.price
+                )}</td><td>${moneyFn(row.subtotal)}</td></tr>`
+              })
               .join('')
           : (j.quote || [])
               .map(q => {
                 const info = describeQuoteLine(q)
-                return `<tr><td>${esc(info.displayDescription)}</td><td>${esc(info.qtyWithUnit)}</td><td>${moneyFn(
-                  info.price
-                )}</td><td>${moneyFn(info.subtotal)}</td></tr>`
+                const catTag =
+                  !info.isChapaOrPintura && info.categoryLabel
+                    ? ` <span class="pdf-item-category">(${esc(info.categoryLabel)})</span>`
+                    : ''
+                return `<tr><td>${esc(info.displayDescription)}${catTag}</td><td>${esc(
+                  info.qtyWithUnit
+                )}</td><td>${moneyFn(info.price)}</td><td>${moneyFn(info.subtotal)}</td></tr>`
               })
               .join('')
 
@@ -4745,8 +4836,8 @@ export function wireEnhancedBudgetAndSettings() {
             </div>
             <div>
               <h3>Vehículo</h3>
-              <p><b>${esc([j.rec.marca, j.rec.modelo].filter(Boolean).join(' '))}${j.rec.anio ? ` (${esc(j.rec.anio)})` : ''}</b></p>
-              <p>Patente: <b>${esc((j.rec.patente || '').toUpperCase())}</b>${j.rec.anio ? ` · Año: <b>${esc(j.rec.anio)}</b>` : ''}${paintType ? ` · Pintura: <b>${esc(paintType)}</b>` : ''}</p>
+              <p><b>${esc(vehicleLabel)}</b></p>
+              ${vehicleDetailsLine ? `<p>${vehicleDetailsLine}</p>` : ''}
               <p>${j.rec.km ? `Kilometraje: ${esc(j.rec.km)} km` : ''}</p>
             </div>
           </div>
@@ -4760,9 +4851,9 @@ export function wireEnhancedBudgetAndSettings() {
           </table>
           <div class="pdf-total">
             ${paintType ? `<div><span>Tipo de pintura</span><b>${esc(paintType)}</b></div>` : ''}
-            ${t.chapaCount > 0 || t.chapaSubtotal > 0 ? `<div><span>Resumen Chapa (${formatArQuantity(t.chapaDays)} días)</span><b>${moneyFn(t.chapaSubtotal)}</b></div>` : ''}
-            ${t.pinturaCount > 0 || t.pinturaSubtotal > 0 ? `<div><span>Resumen Pintura (${formatArQuantity(t.pinturaPanels)} paños)</span><b>${moneyFn(t.pinturaSubtotal)}</b></div>` : ''}
-            ${t.otherSubtotal > 0 && (t.chapaCount > 0 || t.pinturaCount > 0) ? `<div><span>Otros trabajos / repuestos</span><b>${moneyFn(t.otherSubtotal)}</b></div>` : ''}
+            ${t.chapaCount > 0 || t.chapaSubtotal > 0 ? `<div><span>Resumen Chapa (${formatQuantityWithUnit(t.chapaDays, 'días')})</span><b>${moneyFn(t.chapaSubtotal)}</b></div>` : ''}
+            ${t.pinturaCount > 0 || t.pinturaSubtotal > 0 ? `<div><span>Resumen Pintura (${formatQuantityWithUnit(t.pinturaPanels, 'paños')})</span><b>${moneyFn(t.pinturaSubtotal)}</b></div>` : ''}
+            ${categoryTotalsHtml}
             <div><span>Subtotal</span><b>${moneyFn(t.subtotal)}</b></div>
             ${t.discount ? `<div><span>Descuento</span><b>- ${moneyFn(t.discount)}</b></div>` : ''}
             ${t.tax ? `<div><span>Impuesto</span><b>${moneyFn(t.tax)}</b></div>` : ''}
@@ -5070,6 +5161,20 @@ export async function initAuthAndAdmin() {
       appAuthState.openPieceDetailsKeys = []
       renderHeaderNavigation()
       routeInitializedFor = null
+      const categoryTotalsHtml = (t.nonChapaPinturaGroups || [])
+        .map(g => `<div><span>${esc(g.categoryLabel)}</span><b>${moneyFn(g.subtotal)}</b></div>`)
+        .join('')
+
+      const vehicleLabel = formatVehicleDisplayLabel(j.rec)
+      const plateUpper = String(j.rec?.patente || '').trim().toUpperCase()
+      const vehicleYear = getVehicleYear(j.rec)
+      const vehicleDetailsLine = [
+        plateUpper ? `Patente: <b>${esc(plateUpper)}</b>` : '',
+        vehicleYear ? `Año: <b>${esc(vehicleYear)}</b>` : '',
+        paintType ? `Pintura: <b>${esc(paintType)}</b>` : ''
+      ]
+        .filter(Boolean)
+        .join(' · ')
       await getAppRouter().navigate({ name: 'jobs' }, { replace: true })
       return
     }

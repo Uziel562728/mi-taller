@@ -260,7 +260,8 @@ describe('Correcciones Post-Pruebas Manuales (Correcciones 1 a 6)', () => {
     // Debe incluir todos los datos clave incluyendo el Año del vehículo
     expect(msg).toContain('*Crash Solution - Presupuesto OT-00199*')
     expect(msg).toContain('*Cliente:* Valeria Sosa')
-    expect(msg).toContain('*Vehículo:* Toyota Corolla 2020 (AF 901 CD)')
+    expect(msg).toContain('*Vehículo:* Toyota Corolla 2020')
+    expect(msg).not.toContain('(AF 901 CD)')
     expect(msg).toContain('*Año:* 2020')
     expect(msg).toContain('*Patente:* AF 901 CD')
     expect(msg).toContain('*Kilometraje:* 42500 km')

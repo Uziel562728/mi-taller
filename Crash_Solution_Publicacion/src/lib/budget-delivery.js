@@ -7,7 +7,9 @@ import {
   buildSummaryPresentationLines,
   formatArsCurrency,
   formatArQuantity,
+  formatQuantityWithUnit,
   getVehicleYear,
+  formatVehicleDisplayLabel,
   formatIsoDateAr,
   computeExpiryIsoDate,
   computeBudgetTotals,
@@ -38,8 +40,9 @@ function detectImageFormatFromDataUrl(dataUrl) {
 function sanitizePdfText(value) {
   return String(value ?? '')
     .replace(/[\u00A0\u202F\t]+/g, ' ')
-    .replace(/\u2212/g, '-')
+    .replace(/[\u2212\u2013\u2014]/g, '-')
     .replace(/\uFFFD/g, '')
+    .replace(/[\uD800-\uDFFF]/g, '')
     .normalize('NFC')
 }
 
@@ -222,22 +225,13 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
 
   const plateText = sanitizePdfText(job?.rec?.patente || '').trim().toUpperCase()
   const yearText = sanitizePdfText(getVehicleYear(job?.rec))
-  const makeModelOnly = [job?.rec?.marca, job?.rec?.modelo]
-    .map(v => sanitizePdfText(v || '').trim())
-    .filter(Boolean)
-    .join(' ')
 
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(10.2)
   doc.setTextColor(19, 44, 67)
-  const primaryVehicleLine = [
-    makeModelOnly || 'Vehículo',
-    yearText ? `(${yearText})` : '',
-    plateText ? `· ${plateText}` : ''
-  ]
-    .filter(Boolean)
-    .join(' ')
-  doc.text(primaryVehicleLine.slice(0, 52), vehX, y + 11)
+  const primaryVehicleLine = sanitizePdfText(formatVehicleDisplayLabel(job?.rec))
+  const wrappedPrimaryVehicle = doc.splitTextToSize(primaryVehicleLine, colWidth - 8)
+  doc.text(wrappedPrimaryVehicle[0] || 'No especificado', vehX, y + 11)
 
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(8.8)
@@ -292,30 +286,139 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
       ? buildSummaryPresentationLines(job)
       : (job.quote || []).map(line => ({ rawLine: line, ...describeQuoteLine(line) }))
 
-  for (const row of tableRows) {
-    const descText = sanitizePdfText(row.displayDescription || row.description || '')
-    const descLines = doc.splitTextToSize(descText, 88)
-    const rowHeight = Math.max(8, descLines.length * 4.6 + 3.4)
-
-    if (y + rowHeight > pageHeight - 55) {
+  const ensureTableSpace = neededHeight => {
+    if (y + neededHeight > pageHeight - 55) {
       doc.addPage()
       y = margin
       y = renderTableHeader(y)
-      doc.setFont('helvetica', 'normal')
-      doc.setFontSize(9.2)
-      doc.setTextColor(29, 51, 72)
     }
+  }
+
+  for (const row of tableRows) {
+    if (mode === 'summary' && row.isCategoryGroup) {
+      const groupTitle = sanitizePdfText(row.categoryLabel || row.displayDescription || '')
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(9.2)
+      const groupLines = doc.splitTextToSize(groupTitle, 88)
+      const groupRowHeight = Math.max(8, groupLines.length * 4.6 + 3.4)
+      const groupItems = Array.isArray(row.items) ? row.items : []
+      const minNeeded = groupRowHeight + (groupItems.length > 0 ? 7 : 0)
+
+      ensureTableSpace(minNeeded)
+
+      doc.setFillColor(246, 249, 253)
+      doc.rect(margin, y, contentWidth, groupRowHeight, 'F')
+
+      const qtyDisplay = sanitizePdfText(
+        row.qtyWithUnit || `${formatArQuantity(row.qty)} ${row.unit || ''}`.trim()
+      )
+      const unitPriceDisplay =
+        row.price !== null && row.price !== undefined
+          ? sanitizePdfText(formatArsCurrency(row.price))
+          : '-'
+
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(9.2)
+      doc.setTextColor(19, 44, 67)
+      doc.text(groupLines, margin + 3, y + 5.2)
+
+      doc.setFont('helvetica', 'normal')
+      doc.setFontSize(8.8)
+      doc.setTextColor(65, 84, 104)
+      doc.text(qtyDisplay, margin + 112, y + 5.2, { align: 'right' })
+      doc.setTextColor(113, 130, 149)
+      doc.text(unitPriceDisplay, margin + 145, y + 5.2, { align: 'right' })
+
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(9.2)
+      doc.setTextColor(19, 44, 67)
+      doc.text(sanitizePdfText(formatArsCurrency(row.subtotal)), pageWidth - margin - 3, y + 5.2, {
+        align: 'right'
+      })
+
+      doc.setDrawColor(217, 225, 233)
+      doc.setLineWidth(0.2)
+      doc.line(margin, y + groupRowHeight, pageWidth - margin, y + groupRowHeight)
+      y += groupRowHeight
+
+      for (let subIdx = 0; subIdx < groupItems.length; subIdx += 1) {
+        const subItem = groupItems[subIdx]
+        const subDescText = sanitizePdfText(`- ${subItem.displayDescription || subItem.description || ''}`)
+        doc.setFont('helvetica', 'normal')
+        doc.setFontSize(8.3)
+        const subDescLines = doc.splitTextToSize(subDescText, 84)
+        const subRowHeight = Math.max(6.4, subDescLines.length * 4.0 + 2.4)
+
+        ensureTableSpace(subRowHeight)
+
+        const subQtyDisplay = sanitizePdfText(
+          subItem.unit
+            ? formatQuantityWithUnit(subItem.qty, subItem.unit)
+            : formatArQuantity(subItem.qty)
+        )
+        const subPriceDisplay =
+          subItem.price !== null && subItem.price !== undefined
+            ? sanitizePdfText(formatArsCurrency(subItem.price))
+            : '-'
+
+        doc.setFont('helvetica', 'normal')
+        doc.setFontSize(8.3)
+        doc.setTextColor(85, 102, 120)
+        doc.text(subDescLines, margin + 6, y + 4.3)
+        doc.text(subQtyDisplay, margin + 112, y + 4.3, { align: 'right' })
+        doc.text(subPriceDisplay, margin + 145, y + 4.3, { align: 'right' })
+        doc.text(sanitizePdfText(formatArsCurrency(subItem.subtotal)), pageWidth - margin - 3, y + 4.3, {
+          align: 'right'
+        })
+
+        const isLastSubItem = subIdx === groupItems.length - 1
+        doc.setDrawColor(isLastSubItem ? 217 : 235, isLastSubItem ? 225 : 240, isLastSubItem ? 233 : 245)
+        doc.setLineWidth(isLastSubItem ? 0.25 : 0.15)
+        doc.line(margin, y + subRowHeight, pageWidth - margin, y + subRowHeight)
+        y += subRowHeight
+      }
+
+      continue
+    }
+
+    const showCategoryTag =
+      mode === 'detailed' && !row.isChapaOrPintura && Boolean(row.categoryLabel)
+    const descText = sanitizePdfText(row.displayDescription || row.description || '')
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(9.2)
+    const descLines = doc.splitTextToSize(descText, 88)
+    const categoryTagExtra = showCategoryTag ? 3.8 : 0
+    const rowHeight = Math.max(8, descLines.length * 4.6 + 3.4 + categoryTagExtra)
+
+    ensureTableSpace(rowHeight)
 
     const qtyDisplay =
       row.isSummaryLine || row.isInspectionPiece || row.rawLine?.unit || row.rawLine?.workType
-        ? sanitizePdfText(`${formatArQuantity(row.qty)} ${row.unit}`)
+        ? sanitizePdfText(row.qtyWithUnit || formatQuantityWithUnit(row.qty, row.unit))
         : sanitizePdfText(formatArQuantity(row.qty))
+    const priceDisplay =
+      row.price !== null && row.price !== undefined
+        ? sanitizePdfText(formatArsCurrency(row.price))
+        : '-'
 
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(9.2)
+    doc.setTextColor(29, 51, 72)
     doc.text(descLines, margin + 3, y + 5.2)
+    if (showCategoryTag) {
+      doc.setFont('helvetica', 'normal')
+      doc.setFontSize(7.6)
+      doc.setTextColor(100, 118, 136)
+      doc.text(sanitizePdfText(row.categoryLabel), margin + 3, y + 5.2 + descLines.length * 4.2)
+      doc.setFontSize(9.2)
+      doc.setTextColor(29, 51, 72)
+    }
     doc.text(qtyDisplay, margin + 112, y + 5.2, { align: 'right' })
-    doc.text(formatArsCurrency(row.price), margin + 145, y + 5.2, { align: 'right' })
+    doc.text(priceDisplay, margin + 145, y + 5.2, { align: 'right' })
     doc.setFont('helvetica', 'bold')
-    doc.text(formatArsCurrency(row.subtotal), pageWidth - margin - 3, y + 5.2, { align: 'right' })
+    doc.text(sanitizePdfText(formatArsCurrency(row.subtotal)), pageWidth - margin - 3, y + 5.2, {
+      align: 'right'
+    })
     doc.setFont('helvetica', 'normal')
 
     doc.setDrawColor(225, 231, 237)
@@ -326,19 +429,27 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
 
   y += 5
 
-  // 4. Cuadro de Totales (con resumen separado de Chapa y Pintura además del total general)
+  // 4. Cuadro de Totales (con resumen separado de Chapa, Pintura y categorías activas además del total general)
   const t = computeBudgetTotals(job, { mode })
+  const nonChapaGroups = (Array.isArray(t.nonChapaPinturaGroups) ? t.nonChapaPinturaGroups : []).filter(
+    grp => grp && (grp.itemCount > 0 || grp.subtotal > 0)
+  )
+  const hasChapaTotal = t.chapaCount > 0 || t.chapaSubtotal > 0
+  const hasPinturaTotal = t.pinturaCount > 0 || t.pinturaSubtotal > 0
   const extraSummaryRows =
     (paintType ? 1 : 0) +
-    (t.chapaCount > 0 || t.chapaSubtotal > 0 ? 1 : 0) +
-    (t.pinturaCount > 0 || t.pinturaSubtotal > 0 ? 1 : 0) +
-    (t.otherSubtotal > 0 && (t.chapaCount > 0 || t.pinturaCount > 0) ? 1 : 0)
-  if (y + 38 + extraSummaryRows * 6 > pageHeight - 25) {
+    (hasChapaTotal ? 1 : 0) +
+    (hasPinturaTotal ? 1 : 0) +
+    nonChapaGroups.length +
+    (t.discount > 0 ? 1 : 0) +
+    (t.tax > 0 ? 1 : 0)
+  const estimatedTotalsHeight = 24 + extraSummaryRows * 6
+  if (y + estimatedTotalsHeight > pageHeight - 28) {
     doc.addPage()
     y = margin
   }
 
-  const totalsBoxWidth = 92
+  const totalsBoxWidth = 98
   const totalsBoxX = pageWidth - margin - totalsBoxWidth
   let totalsY = y
 
@@ -354,27 +465,27 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
     totalsY += 6
   }
 
-  if (t.chapaCount > 0 || t.chapaSubtotal > 0) {
+  if (hasChapaTotal) {
     doc.setFont('helvetica', 'normal')
-    doc.text(sanitizePdfText(`Resumen Chapa (${formatArQuantity(t.chapaDays)} días):`), totalsBoxX, totalsY + 5)
+    doc.text(sanitizePdfText(`Resumen Chapa (${formatQuantityWithUnit(t.chapaDays, 'días')}):`), totalsBoxX, totalsY + 5)
     doc.setFont('helvetica', 'bold')
-    doc.text(formatArsCurrency(t.chapaSubtotal), pageWidth - margin, totalsY + 5, { align: 'right' })
+    doc.text(sanitizePdfText(formatArsCurrency(t.chapaSubtotal)), pageWidth - margin, totalsY + 5, { align: 'right' })
     totalsY += 6
   }
 
-  if (t.pinturaCount > 0 || t.pinturaSubtotal > 0) {
+  if (hasPinturaTotal) {
     doc.setFont('helvetica', 'normal')
-    doc.text(sanitizePdfText(`Resumen Pintura (${formatArQuantity(t.pinturaPanels)} paños):`), totalsBoxX, totalsY + 5)
+    doc.text(sanitizePdfText(`Resumen Pintura (${formatQuantityWithUnit(t.pinturaPanels, 'paños')}):`), totalsBoxX, totalsY + 5)
     doc.setFont('helvetica', 'bold')
-    doc.text(formatArsCurrency(t.pinturaSubtotal), pageWidth - margin, totalsY + 5, { align: 'right' })
+    doc.text(sanitizePdfText(formatArsCurrency(t.pinturaSubtotal)), pageWidth - margin, totalsY + 5, { align: 'right' })
     totalsY += 6
   }
 
-  if (t.otherSubtotal > 0 && (t.chapaCount > 0 || t.pinturaCount > 0)) {
+  for (const grp of nonChapaGroups) {
     doc.setFont('helvetica', 'normal')
-    doc.text('Otros trabajos / repuestos:', totalsBoxX, totalsY + 5)
+    doc.text(sanitizePdfText(`${grp.categoryLabel}:`), totalsBoxX, totalsY + 5)
     doc.setFont('helvetica', 'bold')
-    doc.text(formatArsCurrency(t.otherSubtotal), pageWidth - margin, totalsY + 5, { align: 'right' })
+    doc.text(sanitizePdfText(formatArsCurrency(grp.subtotal)), pageWidth - margin, totalsY + 5, { align: 'right' })
     totalsY += 6
   }
 
@@ -382,22 +493,22 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
   doc.setFontSize(9.5)
   doc.text('Subtotal:', totalsBoxX, totalsY + 5)
   doc.setFont('helvetica', 'bold')
-  doc.text(formatArsCurrency(t.subtotal), pageWidth - margin, totalsY + 5, { align: 'right' })
+  doc.text(sanitizePdfText(formatArsCurrency(t.subtotal)), pageWidth - margin, totalsY + 5, { align: 'right' })
   totalsY += 6
 
   if (t.discount > 0) {
     doc.setFont('helvetica', 'normal')
-    doc.text(`Descuento (${t.discountPct}%):`, totalsBoxX, totalsY + 5)
+    doc.text(sanitizePdfText(`Descuento (${t.discountPct}%):`), totalsBoxX, totalsY + 5)
     doc.setFont('helvetica', 'bold')
-    doc.text(`- ${formatArsCurrency(t.discount)}`, pageWidth - margin, totalsY + 5, { align: 'right' })
+    doc.text(sanitizePdfText(`- ${formatArsCurrency(t.discount)}`), pageWidth - margin, totalsY + 5, { align: 'right' })
     totalsY += 6
   }
 
   if (t.tax > 0) {
     doc.setFont('helvetica', 'normal')
-    doc.text(`Impuestos (${t.taxPct}%):`, totalsBoxX, totalsY + 5)
+    doc.text(sanitizePdfText(`Impuestos (${t.taxPct}%):`), totalsBoxX, totalsY + 5)
     doc.setFont('helvetica', 'bold')
-    doc.text(formatArsCurrency(t.tax), pageWidth - margin, totalsY + 5, { align: 'right' })
+    doc.text(sanitizePdfText(formatArsCurrency(t.tax)), pageWidth - margin, totalsY + 5, { align: 'right' })
     totalsY += 6
   }
 
@@ -410,9 +521,35 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
   doc.setFontSize(12.5)
   doc.setTextColor(19, 44, 67)
   doc.text('TOTAL:', totalsBoxX, totalsY)
-  doc.text(formatArsCurrency(t.total), pageWidth - margin, totalsY, { align: 'right' })
+  doc.text(sanitizePdfText(formatArsCurrency(t.total)), pageWidth - margin, totalsY, { align: 'right' })
 
   y = totalsY + 8
+
+  // Precalcular pie de página institucional con ajuste automático al ancho A4 antes de posicionar observaciones y firma
+  const footerSummary = [
+    shopName,
+    legalName,
+    cuit ? `CUIT ${cuit}` : '',
+    shop?.address ? sanitizePdfText(shop.address) : '',
+    shop?.phone ? `Tel: ${sanitizePdfText(shop.phone)}` : '',
+    shop?.whatsapp ? `WhatsApp: ${sanitizePdfText(shop.whatsapp)}` : '',
+    shop?.email ? sanitizePdfText(shop.email) : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const footerDisclaimer = 'Presupuesto estimativo sujeto al alcance indicado. Este documento no es una factura.'
+  const footerLineHeight = 3.6
+  const footerBottomMargin = 9
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.6)
+  const footerSummaryLines = footerSummary ? doc.splitTextToSize(sanitizePdfText(footerSummary), contentWidth) : []
+  const footerDisclaimerLines = doc.splitTextToSize(sanitizePdfText(footerDisclaimer), contentWidth)
+  const footerGap = footerSummaryLines.length > 0 ? 1.4 : 0
+  const footerTextHeight =
+    footerSummaryLines.length * footerLineHeight + footerGap + footerDisclaimerLines.length * footerLineHeight
+  const footerStartY = pageHeight - footerBottomMargin - (footerTextHeight - footerLineHeight)
+  const footerRuleY = footerStartY - 4.2
 
   // 5. Condiciones y Observaciones generales
   if (observationsText || paintType) {
@@ -424,7 +561,7 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
       .join('\n')
     const termsLines = doc.splitTextToSize(sanitizePdfText(combinedObs).trim(), contentWidth - 6)
     const termsHeight = termsLines.length * 4.5 + 10
-    if (y + termsHeight > pageHeight - 52) {
+    if (y + termsHeight > Math.min(pageHeight - 52, footerRuleY - 28)) {
       doc.addPage()
       y = margin
     }
@@ -443,10 +580,14 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
   }
 
   // 6. Espacio para firma del taller emisor (permite firma manual o sello cuando no existe firma digital; no exige firma del cliente ni inventa firmas ficticias)
-  const sigBoxHeight = 26
   const sigBoxWidth = 82
   const sigBoxX = pageWidth - margin - sigBoxWidth
-  if (y + sigBoxHeight > pageHeight - 22) {
+  const sigWorkshopLine = [shopName, legalName, cuit ? `CUIT ${cuit}` : ''].filter(Boolean).join(' · ')
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(7.8)
+  const sigWorkshopLines = sigWorkshopLine ? doc.splitTextToSize(sanitizePdfText(sigWorkshopLine), sigBoxWidth) : []
+  const sigBoxHeight = 20 + sigWorkshopLines.length * 3.5 + 3
+  if (y + sigBoxHeight > footerRuleY - 4) {
     doc.addPage()
     y = margin + 6
   }
@@ -471,36 +612,31 @@ export function createBudgetJsPdfDocument(job = {}, shop = {}, options = {}) {
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(7.8)
   doc.setTextColor(85, 102, 120)
-  const sigWorkshopLine = [shopName, legalName, cuit ? `CUIT ${cuit}` : ''].filter(Boolean).join(' · ')
-  doc.text(sigWorkshopLine.slice(0, 62), sigBoxX + sigBoxWidth / 2, sigLineY + 8.2, { align: 'center' })
-  y = sigLineY + 12
+  if (sigWorkshopLines.length > 0) {
+    doc.text(sigWorkshopLines, sigBoxX + sigBoxWidth / 2, sigLineY + 8.2, { align: 'center' })
+  }
+  y = sigLineY + 8.2 + sigWorkshopLines.length * 3.5
 
-  // 7. Pie de página institucional
-  const footerY = pageHeight - 13
+  // 7. Pie de página institucional (distribuido en múltiples líneas dentro del ancho útil A4)
   doc.setDrawColor(225, 231, 237)
   doc.setLineWidth(0.2)
-  doc.line(margin, footerY - 4, pageWidth - margin, footerY - 4)
+  doc.line(margin, footerRuleY, pageWidth - margin, footerRuleY)
 
   doc.setFont('helvetica', 'normal')
-  doc.setFontSize(7.8)
+  doc.setFontSize(7.6)
   doc.setTextColor(113, 130, 149)
-  const footerSummary = [
-    shopName,
-    legalName,
-    cuit ? `CUIT ${cuit}` : '',
-    shop?.address ? sanitizePdfText(shop.address) : '',
-    shop?.phone ? `Tel: ${sanitizePdfText(shop.phone)}` : '',
-    shop?.whatsapp ? `WhatsApp: ${sanitizePdfText(shop.whatsapp)}` : '',
-    shop?.email ? sanitizePdfText(shop.email) : ''
-  ]
-    .filter(Boolean)
-    .join(' · ')
-  doc.text(footerSummary.slice(0, 135), margin, footerY)
-  doc.text(
-    'Presupuesto estimativo sujeto al alcance indicado. Este documento no es una factura.',
-    margin,
-    footerY + 4
-  )
+  let currentFooterY = footerStartY
+  for (const line of footerSummaryLines) {
+    doc.text(line, margin, currentFooterY)
+    currentFooterY += footerLineHeight
+  }
+  if (footerGap > 0) {
+    currentFooterY += footerGap
+  }
+  for (const line of footerDisclaimerLines) {
+    doc.text(line, margin, currentFooterY)
+    currentFooterY += footerLineHeight
+  }
 
   return doc
 }
