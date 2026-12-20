@@ -566,3 +566,57 @@ async function fetchMovementsUncached(workshopId, itemId, limit) {
   if (error) throw error
   return movements || []
 }
+
+export const STOCK_VIEW_MODES = Object.freeze(['list', 'grid'])
+
+export const DEFAULT_STOCK_VIEW_MODE = 'list'
+
+export const STOCK_VIEW_PREF_KEY_PREFIX = 'mitaller_stock_view_mode:'
+
+function getDefaultStockPreferenceStorage() {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function normalizeStockViewMode(raw) {
+  const value = String(raw ?? '').trim().toLowerCase()
+  if (value === 'grid') return 'grid'
+  if (value === 'list') return 'list'
+  return DEFAULT_STOCK_VIEW_MODE
+}
+
+export function getStockViewPreferenceKey(userId) {
+  const cleanId = String(userId ?? '').trim()
+  if (!cleanId) return null
+  return `${STOCK_VIEW_PREF_KEY_PREFIX}${cleanId}`
+}
+
+export function readStockViewPreference(userId, storage = getDefaultStockPreferenceStorage()) {
+  const key = getStockViewPreferenceKey(userId)
+  if (!key || !storage || typeof storage.getItem !== 'function') {
+    return DEFAULT_STOCK_VIEW_MODE
+  }
+  try {
+    const raw = storage.getItem(key)
+    if (raw === null || raw === undefined) return DEFAULT_STOCK_VIEW_MODE
+    return normalizeStockViewMode(raw)
+  } catch {
+    return DEFAULT_STOCK_VIEW_MODE
+  }
+}
+
+export function saveStockViewPreference(userId, mode, storage = getDefaultStockPreferenceStorage()) {
+  const normalized = normalizeStockViewMode(mode)
+  const key = getStockViewPreferenceKey(userId)
+  if (key && storage && typeof storage.setItem === 'function') {
+    try {
+      storage.setItem(key, normalized)
+    } catch {
+      // Ignorar errores de almacenamiento (modo privado o cuota excedida)
+    }
+  }
+  return normalized
+}

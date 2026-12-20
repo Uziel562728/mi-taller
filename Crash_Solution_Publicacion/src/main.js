@@ -59,6 +59,11 @@ import {
   STOCK_CATEGORIES,
   STOCK_UNITS,
   PART_POSITIONS,
+  STOCK_VIEW_MODES,
+  DEFAULT_STOCK_VIEW_MODE,
+  normalizeStockViewMode,
+  readStockViewPreference,
+  saveStockViewPreference,
   isLowStock,
   formatPurchasePriceArs,
   validateStockItemInput,
@@ -118,11 +123,6 @@ import {
 import {
   VALID_BUDGET_MODES,
   VALID_PAINT_TYPES,
-  resolveBudgetMode,
-  normalizeSummaryBudget,
-  normalizePaintType,
-  resolvePaintType,
-  resolveBudgetObservations,
   FALLBACK_BUDGET_CATEGORY,
   BUDGET_CATEGORIES,
   MANUAL_BUDGET_CATEGORIES,
@@ -131,6 +131,11 @@ import {
   resolveQuoteLineCategory,
   groupNonChapaPinturaQuoteLines,
   getActiveSummaryQuoteLines,
+  resolveBudgetMode,
+  normalizeSummaryBudget,
+  normalizePaintType,
+  resolvePaintType,
+  resolveBudgetObservations,
   normalizeWorkIntervention,
   describeQuoteLine,
   syncBudgetFromInspection,
@@ -155,11 +160,6 @@ export {
   inferErrorDetails,
   VALID_BUDGET_MODES,
   VALID_PAINT_TYPES,
-  resolveBudgetMode,
-  normalizeSummaryBudget,
-  normalizePaintType,
-  resolvePaintType,
-  resolveBudgetObservations,
   FALLBACK_BUDGET_CATEGORY,
   BUDGET_CATEGORIES,
   MANUAL_BUDGET_CATEGORIES,
@@ -168,6 +168,11 @@ export {
   resolveQuoteLineCategory,
   groupNonChapaPinturaQuoteLines,
   getActiveSummaryQuoteLines,
+  resolveBudgetMode,
+  normalizeSummaryBudget,
+  normalizePaintType,
+  resolvePaintType,
+  resolveBudgetObservations,
   normalizeWorkIntervention,
   describeQuoteLine,
   syncBudgetFromInspection,
@@ -177,14 +182,14 @@ export {
   computeBudgetTotalsByMode,
   checkBudgetModesConsistency,
   formatArQuantity,
+  formatUnitForQuantity,
+  formatQuantityWithUnit,
+  formatVehicleDisplayLabel,
   parseAuthCallbackUrl,
   decodeJwtPayload,
   prepareInitialAuthCallbackInWindow,
   getCapturedInitialCallback,
   clearCapturedInitialCallback,
-  formatUnitForQuantity,
-  formatQuantityWithUnit,
-  formatVehicleDisplayLabel,
   establishAndVerifyCallbackSession,
   markTokenConsumed,
   isTokenAlreadyConsumed,
@@ -201,11 +206,6 @@ if (typeof window !== 'undefined') {
     markFieldError,
     clearFieldErrors,
     showSuccessToast,
-    resolveBudgetMode,
-    normalizeSummaryBudget,
-    normalizePaintType,
-    resolvePaintType,
-    resolveBudgetObservations,
     FALLBACK_BUDGET_CATEGORY,
     BUDGET_CATEGORIES,
     MANUAL_BUDGET_CATEGORIES,
@@ -214,6 +214,11 @@ if (typeof window !== 'undefined') {
     resolveQuoteLineCategory,
     groupNonChapaPinturaQuoteLines,
     getActiveSummaryQuoteLines,
+    resolveBudgetMode,
+    normalizeSummaryBudget,
+    normalizePaintType,
+    resolvePaintType,
+    resolveBudgetObservations,
     normalizeWorkIntervention,
     describeQuoteLine,
     syncBudgetFromInspection,
@@ -266,6 +271,9 @@ export const appAuthState = {
   stockVisibleCount: 40,
   stockRenderFilterKey: '',
   movementTargetItem: null,
+  stockViewMode: DEFAULT_STOCK_VIEW_MODE,
+  stockViewModeUserId: null,
+  expandedStockItemIds: new Set(),
   workshopSettings: { ...DEFAULT_WORKSHOP_SETTINGS },
   passwordFlowContext: null
 }
@@ -417,7 +425,13 @@ function clearWorkshopReadState() {
   appAuthState.editingStockItem = null
   appAuthState.movementTargetItem = null
   appAuthState.draftCompatibilities = []
+  appAuthState.expandedStockItemIds = new Set()
   for (const id of ['profileScreen', 'stockScreen', 'adminScreen', 'settingsScreen']) document.getElementById(id)?.replaceChildren()
+}
+function resetStockViewMemoryState() {
+  appAuthState.stockViewMode = DEFAULT_STOCK_VIEW_MODE
+  appAuthState.stockViewModeUserId = null
+  appAuthState.expandedStockItemIds = new Set()
 }
 const duringRouteRender = callback => {
   routeRenderingDepth++
@@ -1107,6 +1121,7 @@ export async function handleLogout() {
     appAuthState.unresolvedConflicts = []
     appAuthState.activePieceKey = null
     appAuthState.openPieceDetailsKeys = []
+    resetStockViewMemoryState()
     renderHeaderNavigation()
     window.toast?.('Sesión cerrada. Los cambios pendientes quedaron resguardados en este dispositivo hasta tu próximo ingreso.')
     routeInitializedFor = null
@@ -2488,6 +2503,155 @@ export async function renderProfileScreen() {
 // ============================================================================
 // DEV-22: Sistema de Stock / Inventario de Taller
 // ============================================================================
+const STOCK_PRODUCT_DRAFT_FIELD_IDS = [
+  'stName',
+  'stCategory',
+  'stBrand',
+  'stSku',
+  'stUnit',
+  'stLocation',
+  'stPurchasePrice',
+  'stMinQty',
+  'stInitialQty',
+  'stDescription',
+  'stNotes'
+]
+
+const STOCK_MOVEMENT_DRAFT_FIELD_IDS = ['movDirection', 'movQuantity', 'movReason']
+
+function resolveActiveStockViewMode() {
+  const uid = appAuthState.user?.id ? String(appAuthState.user.id) : null
+  if (uid !== appAuthState.stockViewModeUserId) {
+    appAuthState.stockViewModeUserId = uid
+    appAuthState.stockViewMode = readStockViewPreference(uid)
+    appAuthState.expandedStockItemIds = new Set()
+  }
+  const normalized = normalizeStockViewMode(appAuthState.stockViewMode)
+  appAuthState.stockViewMode = normalized
+  return normalized
+}
+
+function getExpandedStockIds() {
+  if (!(appAuthState.expandedStockItemIds instanceof Set)) {
+    appAuthState.expandedStockItemIds = new Set()
+  }
+  return appAuthState.expandedStockItemIds
+}
+
+function captureStockFormDrafts({ captureProduct = true, captureMovement = true } = {}) {
+  let product = null
+  if (captureProduct) {
+    const details = document.getElementById('stockFormDetails')
+    const productForm = document.getElementById('stockItemForm')
+    if (details || productForm) {
+      syncDraftCompatibilitiesFromDom()
+      const fields = {}
+      for (const id of STOCK_PRODUCT_DRAFT_FIELD_IDS) {
+        const el = document.getElementById(id)
+        if (el) fields[id] = el.value
+      }
+      product = {
+        open: Boolean(details?.open),
+        fields,
+        compatibilities: (appAuthState.draftCompatibilities || []).map(c => ({ ...c }))
+      }
+    }
+  }
+
+  let movement = null
+  if (captureMovement) {
+    const movementForm = document.getElementById('stockMovementForm')
+    if (movementForm) {
+      const fields = {}
+      for (const id of STOCK_MOVEMENT_DRAFT_FIELD_IDS) {
+        const el = document.getElementById(id)
+        if (el) fields[id] = el.value
+      }
+      movement = {
+        targetId: appAuthState.movementTargetItem?.id ? String(appAuthState.movementTargetItem.id) : null,
+        fields
+      }
+    }
+  }
+
+  return { product, movement }
+}
+
+function restoreStockFormDrafts(drafts, { preserveProductForm = true, preserveMovementForm = true } = {}) {
+  if (!drafts) return
+
+  if (preserveProductForm && drafts.product) {
+    const details = document.getElementById('stockFormDetails')
+    if (details) details.open = drafts.product.open
+    for (const [id, val] of Object.entries(drafts.product.fields || {})) {
+      const el = document.getElementById(id)
+      if (el) el.value = val
+    }
+    if (Array.isArray(drafts.product.compatibilities)) {
+      appAuthState.draftCompatibilities = drafts.product.compatibilities.map(c => ({ ...c }))
+      renderCompatibilityDraftRows()
+    }
+  }
+
+  if (preserveMovementForm && drafts.movement) {
+    const currentTargetId = appAuthState.movementTargetItem?.id ? String(appAuthState.movementTargetItem.id) : null
+    if (currentTargetId && (!drafts.movement.targetId || drafts.movement.targetId === currentTargetId)) {
+      for (const [id, val] of Object.entries(drafts.movement.fields || {})) {
+        const el = document.getElementById(id)
+        if (el) el.value = val
+      }
+    }
+  }
+}
+
+export function setStockViewMode(mode, { focusButton = false } = {}) {
+  const prevMode = resolveActiveStockViewMode()
+  const nextMode = normalizeStockViewMode(mode)
+  const uid = appAuthState.user?.id ? String(appAuthState.user.id) : null
+  appAuthState.stockViewModeUserId = uid
+  appAuthState.stockViewMode = saveStockViewPreference(uid, nextMode)
+
+  const switcher = document.getElementById('stockViewSwitcher')
+  if (switcher) {
+    switcher.dataset.activeView = appAuthState.stockViewMode
+    switcher.querySelectorAll('[data-stock-view-btn]').forEach(btn => {
+      const active = btn.dataset.stockViewBtn === appAuthState.stockViewMode
+      btn.classList.toggle('is-active', active)
+      btn.setAttribute('aria-checked', String(active))
+      btn.setAttribute('tabindex', active ? '0' : '-1')
+      if (active && focusButton) btn.focus()
+    })
+  }
+
+  renderStockItemsGrid({ animateViewChange: prevMode !== appAuthState.stockViewMode })
+  return appAuthState.stockViewMode
+}
+
+function toggleStockListItem(triggerBtn) {
+  const itemId = triggerBtn?.dataset?.stockToggle
+  if (itemId === undefined) return
+  const itemKey = String(itemId)
+  const expandedIds = getExpandedStockIds()
+  const nextExpanded = !expandedIds.has(itemKey)
+  if (nextExpanded) expandedIds.add(itemKey)
+  else expandedIds.delete(itemKey)
+
+  const article = triggerBtn.closest('.stock-list-item')
+  if (article) {
+    article.classList.toggle('is-expanded', nextExpanded)
+    triggerBtn.setAttribute('aria-expanded', String(nextExpanded))
+    const panelId = triggerBtn.getAttribute('aria-controls')
+    const panel = (panelId && document.getElementById(panelId)) || article.querySelector('.stock-list-item-collapse')
+    if (panel) {
+      panel.setAttribute('aria-hidden', String(!nextExpanded))
+      panel.querySelectorAll('.stock-card-actions button').forEach(actionBtn => {
+        if (nextExpanded) actionBtn.removeAttribute('tabindex')
+        else actionBtn.setAttribute('tabindex', '-1')
+      })
+    }
+  }
+}
+
 export async function openStockScreen({ fromRoute = false } = {}) {
   if (!fromRoute) return navigateAppRoute({ name: 'stock' })
   if (!appAuthState.user || isSessionExpired(appAuthState.session)) {
@@ -2552,8 +2716,19 @@ export async function renderStockScreen(options = {}) {
   const editing = appAuthState.editingStockItem
   const movItem = appAuthState.movementTargetItem
   const f = appAuthState.stockFilters
+  const viewMode = resolveActiveStockViewMode()
 
   if (routeScope() !== expectedScope) return
+  const preserveProductForm = options?.preserveProductForm ?? Boolean(options?.preserveDrafts)
+  const preserveMovementForm = options?.preserveMovementForm ?? Boolean(options?.preserveDrafts)
+  const capturedDrafts =
+    preserveProductForm || preserveMovementForm
+      ? captureStockFormDrafts({
+          captureProduct: preserveProductForm,
+          captureMovement: preserveMovementForm
+        })
+      : null
+
   stockScreen.innerHTML = `
     <div class="personal-profile-top unified-screen-top">
       <div class="unified-screen-top-bar">
@@ -2760,8 +2935,36 @@ export async function renderStockScreen(options = {}) {
       </div>
     </div>
 
-    <!-- Grilla de Productos del Inventario -->
-    <div id="stockItemsGrid" class="stock-grid"></div>
+    <!-- Selector de vista de productos (Lista / Cuadrícula) -->
+    <div class="stock-view-toolbar">
+      <span class="stock-view-label" id="stockViewModeLabel">Vista de productos</span>
+      <div id="stockViewSwitcher" class="stock-view-segmented" role="radiogroup" aria-labelledby="stockViewModeLabel" data-active-view="${viewMode}">
+        <span class="stock-view-indicator" aria-hidden="true"></span>
+        <button type="button" id="stockViewListBtn" class="stock-view-option ${viewMode === 'list' ? 'is-active' : ''}" role="radio" aria-checked="${viewMode === 'list'}" tabindex="${viewMode === 'list' ? '0' : '-1'}" data-stock-view-btn="list">
+          <svg class="stock-view-icon stock-view-icon-list" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true" focusable="false">
+            <rect x="2" y="3" width="2.2" height="2.2" rx="0.6" fill="currentColor"></rect>
+            <rect x="6" y="3.2" width="10" height="1.8" rx="0.9" fill="currentColor"></rect>
+            <rect x="2" y="7.9" width="2.2" height="2.2" rx="0.6" fill="currentColor"></rect>
+            <rect x="6" y="8.1" width="10" height="1.8" rx="0.9" fill="currentColor"></rect>
+            <rect x="2" y="12.8" width="2.2" height="2.2" rx="0.6" fill="currentColor"></rect>
+            <rect x="6" y="13" width="10" height="1.8" rx="0.9" fill="currentColor"></rect>
+          </svg>
+          <span>Lista</span>
+        </button>
+        <button type="button" id="stockViewGridBtn" class="stock-view-option ${viewMode === 'grid' ? 'is-active' : ''}" role="radio" aria-checked="${viewMode === 'grid'}" tabindex="${viewMode === 'grid' ? '0' : '-1'}" data-stock-view-btn="grid">
+          <svg class="stock-view-icon stock-view-icon-grid" viewBox="0 0 18 18" width="16" height="16" aria-hidden="true" focusable="false">
+            <rect x="2" y="2" width="6" height="6" rx="1.4" fill="currentColor"></rect>
+            <rect x="10" y="2" width="6" height="6" rx="1.4" fill="currentColor"></rect>
+            <rect x="2" y="10" width="6" height="6" rx="1.4" fill="currentColor"></rect>
+            <rect x="10" y="10" width="6" height="6" rx="1.4" fill="currentColor"></rect>
+          </svg>
+          <span>Cuadrícula</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Grilla / Lista de Productos del Inventario -->
+    <div id="stockItemsGrid" class="${viewMode === 'grid' ? 'stock-grid stock-view-grid' : 'stock-list stock-view-list'}" data-stock-view="${viewMode}"></div>
 
     <!-- Historial de Movimientos del Depósito -->
     <div class="panel" style="margin-top:26px">
@@ -2779,6 +2982,7 @@ export async function renderStockScreen(options = {}) {
   renderCompatibilityDraftRows()
   renderStockItemsGrid()
   renderMovementHistorySection()
+  restoreStockFormDrafts(capturedDrafts, { preserveProductForm, preserveMovementForm })
 
   document.getElementById('backFromStockBtn')?.addEventListener('click', () => {
     goBackAppRoute({ name: 'jobs' })
@@ -2787,7 +2991,7 @@ export async function renderStockScreen(options = {}) {
   document.getElementById('openNewStockItemBtn')?.addEventListener('click', () => {
     appAuthState.editingStockItem = null
     appAuthState.draftCompatibilities = []
-    renderStockScreen().then(() => {
+    renderStockScreen({ preserveProductForm: false, preserveMovementForm: true }).then(() => {
       const details = document.getElementById('stockFormDetails')
       if (details) {
         details.open = true
@@ -2808,11 +3012,11 @@ export async function renderStockScreen(options = {}) {
 
   document.getElementById('closeMovementPanelBtn')?.addEventListener('click', () => {
     appAuthState.movementTargetItem = null
-    renderStockScreen()
+    renderStockScreen({ preserveProductForm: true, preserveMovementForm: false })
   })
   document.getElementById('cancelMovementBtn')?.addEventListener('click', () => {
     appAuthState.movementTargetItem = null
-    renderStockScreen()
+    renderStockScreen({ preserveProductForm: true, preserveMovementForm: false })
   })
 
   document.getElementById('stockMovementForm')?.addEventListener('submit', async e => {
@@ -2840,7 +3044,7 @@ export async function renderStockScreen(options = {}) {
         appAuthState.stockItems = appAuthState.stockItems.map(i => (i.id === updatedRow.id ? { ...i, ...updatedRow } : i))
       }
       appAuthState.movementTargetItem = null
-      await renderStockScreen({ force: true })
+      await renderStockScreen({ force: true, preserveProductForm: true, preserveMovementForm: false })
       setStockAlert('success', `Movimiento registrado (${quantityChange > 0 ? `+${quantityChange}` : quantityChange} ${movItem.unit || 'un.'}) para "${movItem.name}".`)
       window.toast?.('Stock actualizado correctamente.')
     } catch (err) {
@@ -2869,7 +3073,7 @@ export async function renderStockScreen(options = {}) {
   document.getElementById('cancelEditStockBtn')?.addEventListener('click', () => {
     appAuthState.editingStockItem = null
     appAuthState.draftCompatibilities = []
-    renderStockScreen()
+    renderStockScreen({ preserveProductForm: false, preserveMovementForm: true })
   })
 
   const purchasePriceInput = document.getElementById('stPurchasePrice')
@@ -2920,7 +3124,7 @@ export async function renderStockScreen(options = {}) {
         }
         appAuthState.editingStockItem = null
         appAuthState.draftCompatibilities = []
-        await renderStockScreen({ force: true })
+        await renderStockScreen({ force: true, preserveProductForm: false, preserveMovementForm: true })
         setStockAlert('success', 'Producto y compatibilidad actualizados correctamente.')
       } else {
         const createdItem = await createStockItem(ws.id, payload, appAuthState.draftCompatibilities)
@@ -2929,7 +3133,7 @@ export async function renderStockScreen(options = {}) {
         }
         appAuthState.editingStockItem = null
         appAuthState.draftCompatibilities = []
-        await renderStockScreen({ force: true })
+        await renderStockScreen({ force: true, preserveProductForm: false, preserveMovementForm: true })
         setStockAlert('success', 'Producto dado de alta en el inventario del taller.')
       }
     } catch (err) {
@@ -2964,7 +3168,121 @@ export async function renderStockScreen(options = {}) {
       vehicleModel: '',
       vehicleYear: ''
     }
-    renderStockScreen()
+    const filterDefaults = {
+      stockSearchInput: '',
+      stockCategoryFilter: '',
+      stockBrandFilter: '',
+      stockStatusFilter: 'active',
+      stockVehMakeFilter: '',
+      stockVehModelFilter: '',
+      stockVehYearFilter: ''
+    }
+    for (const [id, value] of Object.entries(filterDefaults)) {
+      const el = document.getElementById(id)
+      if (el) el.value = value
+    }
+    renderStockItemsGrid()
+  })
+
+  // Selector de vista (Lista / Cuadrícula)
+  const stockViewSwitcher = document.getElementById('stockViewSwitcher')
+  stockViewSwitcher?.addEventListener('click', e => {
+    const btn = e.target.closest?.('[data-stock-view-btn]')
+    if (!btn) return
+    setStockViewMode(btn.dataset.stockViewBtn)
+  })
+  stockViewSwitcher?.addEventListener('keydown', e => {
+    const btn = e.target.closest?.('[data-stock-view-btn]')
+    if (!btn) return
+    const currentMode = resolveActiveStockViewMode()
+    const currentIndex = Math.max(0, STOCK_VIEW_MODES.indexOf(currentMode))
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      const nextMode = STOCK_VIEW_MODES[(currentIndex + 1) % STOCK_VIEW_MODES.length]
+      setStockViewMode(nextMode, { focusButton: true })
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const nextMode = STOCK_VIEW_MODES[(currentIndex - 1 + STOCK_VIEW_MODES.length) % STOCK_VIEW_MODES.length]
+      setStockViewMode(nextMode, { focusButton: true })
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      setStockViewMode(STOCK_VIEW_MODES[0], { focusButton: true })
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      setStockViewMode(STOCK_VIEW_MODES[STOCK_VIEW_MODES.length - 1], { focusButton: true })
+    } else if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault()
+      setStockViewMode(btn.dataset.stockViewBtn, { focusButton: true })
+    }
+  })
+
+  // Único listener delegado en #stockItemsGrid (evita duplicación al cambiar vista o filtrar)
+  const stockItemsGridEl = document.getElementById('stockItemsGrid')
+  stockItemsGridEl?.addEventListener('click', async e => {
+    const toggleBtn = e.target.closest?.('[data-stock-toggle]')
+    if (toggleBtn) {
+      toggleStockListItem(toggleBtn)
+      return
+    }
+
+    const movBtn = e.target.closest?.('[data-mov-item]')
+    if (movBtn) {
+      if (movBtn.disabled) return
+      const item = appAuthState.stockItems.find(i => String(i.id) === String(movBtn.dataset.movItem))
+      if (!item) return
+      appAuthState.movementTargetItem = item
+      await renderStockScreen({ preserveProductForm: true, preserveMovementForm: false })
+      document.getElementById('stockMovementPanel')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      document.getElementById('movQuantity')?.focus()
+      return
+    }
+
+    const editBtn = e.target.closest?.('[data-edit-item]')
+    if (editBtn) {
+      const item = appAuthState.stockItems.find(i => String(i.id) === String(editBtn.dataset.editItem))
+      if (!item) return
+      appAuthState.editingStockItem = item
+      appAuthState.draftCompatibilities = (item.compatibilities || []).map(c => ({ ...c }))
+      await renderStockScreen({ preserveProductForm: false, preserveMovementForm: true })
+      const details = document.getElementById('stockFormDetails')
+      if (details) {
+        details.open = true
+        details.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }
+      return
+    }
+
+    const archiveBtn = e.target.closest?.('[data-archive-item]')
+    if (archiveBtn) {
+      const activeMembership = getActiveMembership()
+      if (!activeMembership?.workshop) return
+      const itemId = archiveBtn.dataset.archiveItem
+      const isCurrentlyArchived = archiveBtn.dataset.archived === '1'
+      try {
+        const updatedRow = await archiveStockItem(activeMembership.workshop.id, itemId, !isCurrentlyArchived)
+        appAuthState.stockItems = appAuthState.stockItems.map(i =>
+          String(i.id) === String(itemId)
+            ? { ...i, ...(updatedRow || {}), archived_at: !isCurrentlyArchived ? updatedRow?.archived_at || new Date().toISOString() : null }
+            : i
+        )
+        await renderStockScreen({ force: true, preserveDrafts: true })
+        setStockAlert(
+          'success',
+          isCurrentlyArchived ? 'Producto restaurado al inventario activo.' : 'Producto archivado correctamente.'
+        )
+      } catch (err) {
+        setStockAlert('error', err.message || 'No se pudo cambiar el estado de archivo del producto.')
+      }
+    }
+  })
+
+  stockItemsGridEl?.addEventListener('keydown', e => {
+    const toggleBtn = e.target.closest?.('[data-stock-toggle]')
+    if (!toggleBtn) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      toggleStockListItem(toggleBtn)
+    }
   })
 }
 
@@ -3035,9 +3353,80 @@ function renderCompatibilityDraftRows() {
   })
 }
 
-function renderStockItemsGrid() {
+function buildStockItemDetailsHtml(item, { includeTitle = true, collapsed = false } = {}) {
+  const low = isLowStock(item)
+  const archived = Boolean(item.archived_at)
+  const compatList = item.compatibilities || []
+  const actionTabIndex = collapsed ? ' tabindex="-1"' : ''
+
+  return `
+    <div>
+      <div class="stock-card-top">
+        <span class="stock-category-tag">${esc(item.category || 'Materiales')}</span>
+        ${
+          archived
+            ? `<span class="status-tag rejected">Archivado</span>`
+            : low
+              ? `<span class="stock-alert-tag">⚠ Stock bajo (mín. ${item.minimum_quantity})</span>`
+              : `<span class="stock-ok-tag">✓ Disponible</span>`
+        }
+      </div>
+
+      ${includeTitle ? `<h3 class="stock-card-title" style="font-size:16px;margin:10px 0 4px">${esc(item.name)}</h3>` : ''}
+      <p class="small muted" style="margin:${includeTitle ? '0 0 8px' : '10px 0 8px'}">
+        ${esc([item.brand ? `Marca: ${item.brand}` : '', item.sku ? `SKU: ${item.sku}` : ''].filter(Boolean).join(' · ') || 'Sin marca / SKU')}
+      </p>
+
+      <div class="stock-qty-box">
+        <div>
+          <span class="small muted" style="display:block">Disponible</span>
+          <span class="stock-qty-value">${item.quantity} <small style="font-size:13px;font-weight:700">${esc(item.unit || 'un.')}</small></span>
+        </div>
+        <div style="text-align:right">
+          <span class="small muted" style="display:block">Precio de compra</span>
+          <b style="font-size:14px">${formatPurchasePriceArs(item.purchase_price)}</b>
+        </div>
+      </div>
+
+      <div class="stock-meta-list">
+        ${item.location ? `<div>📍 <b>Ubicación:</b> ${esc(item.location)}</div>` : ''}
+        ${item.description ? `<div>${esc(item.description)}</div>` : ''}
+        ${item.notes ? `<div class="small">Nota: ${esc(item.notes)}</div>` : ''}
+      </div>
+
+      ${
+        compatList.length > 0
+          ? `<div class="compat-chips">
+              ${compatList.map(c => `<span class="compat-chip">🚗 ${esc(formatCompatibilityLabel(c))}</span>`).join('')}
+            </div>`
+          : ''
+      }
+    </div>
+
+    <div class="stock-card-actions">
+      <button type="button" class="button primary small-btn" data-mov-item="${esc(item.id)}"${actionTabIndex} ${archived ? 'disabled' : ''}>± Movimiento</button>
+      <button type="button" class="button secondary small-btn" data-edit-item="${esc(item.id)}"${actionTabIndex}>Editar</button>
+      <button type="button" class="button ${archived ? 'secondary' : 'danger'} small-btn" data-archive-item="${esc(item.id)}" data-archived="${archived ? '1' : '0'}"${actionTabIndex}>
+        ${archived ? 'Restaurar' : 'Archivar'}
+      </button>
+    </div>
+  `
+}
+
+function renderStockItemsGrid(options = {}) {
   const grid = document.getElementById('stockItemsGrid')
   if (!grid) return
+
+  const viewMode = resolveActiveStockViewMode()
+  grid.className = viewMode === 'grid' ? 'stock-grid stock-view-grid' : 'stock-list stock-view-list'
+  grid.dataset.stockView = viewMode
+
+  if (options?.animateViewChange) {
+    grid.classList.remove('is-view-entering')
+    void grid.offsetWidth
+    grid.classList.add('is-view-entering')
+    grid.addEventListener('animationend', () => grid.classList.remove('is-view-entering'), { once: true })
+  }
 
   const filtered = filterStockItems(appAuthState.stockItems, appAuthState.stockFilters)
   const filterKey = JSON.stringify([routeScope(), appAuthState.stockFilters])
@@ -3057,130 +3446,73 @@ function renderStockItemsGrid() {
     return
   }
 
-  const fmtMoney = v => formatPurchasePriceArs(v)
+  const expandedIds = getExpandedStockIds()
+  const usedSafeIds = new Set()
+  const makeSafeDomId = (rawId, idx) => {
+    const base = String(rawId ?? '').replace(/[^a-zA-Z0-9_-]/g, '_') || `idx_${idx}`
+    let candidate = base
+    let suffix = 1
+    while (usedSafeIds.has(candidate)) {
+      candidate = `${base}_${suffix++}`
+    }
+    usedSafeIds.add(candidate)
+    return candidate
+  }
 
-  grid.innerHTML = filtered.slice(0, appAuthState.stockVisibleCount)
-    .map(item => {
+  grid.innerHTML = filtered
+    .slice(0, appAuthState.stockVisibleCount)
+    .map((item, idx) => {
       const low = isLowStock(item)
       const archived = Boolean(item.archived_at)
-      const compatList = item.compatibilities || []
 
-      return `
-        <article class="stock-card ${low ? 'low-stock' : ''} ${archived ? 'archived-stock' : ''}">
-          <div>
-            <div class="stock-card-top">
-              <span class="stock-category-tag">${esc(item.category || 'Materiales')}</span>
-              ${
-                archived
-                  ? `<span class="status-tag rejected">Archivado</span>`
-                  : low
-                    ? `<span class="stock-alert-tag">⚠ Stock bajo (mín. ${item.minimum_quantity})</span>`
-                    : `<span class="stock-ok-tag">✓ Disponible</span>`
-              }
-            </div>
+      if (viewMode === 'list') {
+        const itemKey = String(item.id)
+        const expanded = expandedIds.has(itemKey)
+        const safeId = makeSafeDomId(item.id, idx)
+        const detailsHtml = buildStockItemDetailsHtml(item, { includeTitle: false, collapsed: !expanded })
 
-            <h3 style="font-size:16px;margin:10px 0 4px">${esc(item.name)}</h3>
-            <p class="small muted" style="margin:0 0 8px">
-              ${esc([item.brand ? `Marca: ${item.brand}` : '', item.sku ? `SKU: ${item.sku}` : ''].filter(Boolean).join(' · ') || 'Sin marca / SKU')}
-            </p>
-
-            <div class="stock-qty-box">
-              <div>
-                <span class="small muted" style="display:block">Disponible</span>
-                <span class="stock-qty-value">${item.quantity} <small style="font-size:13px;font-weight:700">${esc(item.unit || 'un.')}</small></span>
-              </div>
-              <div style="text-align:right">
-                <span class="small muted" style="display:block">Precio de compra</span>
-                <b style="font-size:14px">${fmtMoney(item.purchase_price)}</b>
-              </div>
-            </div>
-
-            <div class="stock-meta-list">
-              ${item.location ? `<div>📍 <b>Ubicación:</b> ${esc(item.location)}</div>` : ''}
-              ${item.description ? `<div>${esc(item.description)}</div>` : ''}
-              ${item.notes ? `<div class="small">Nota: ${esc(item.notes)}</div>` : ''}
-            </div>
-
-            ${
-              compatList.length > 0
-                ? `<div class="compat-chips">
-                    ${compatList.map(c => `<span class="compat-chip">🚗 ${esc(formatCompatibilityLabel(c))}</span>`).join('')}
-                  </div>`
-                : ''
-            }
-          </div>
-
-          <div class="stock-card-actions">
-            <button type="button" class="button primary small-btn" data-mov-item="${esc(item.id)}" ${archived ? 'disabled' : ''}>± Movimiento</button>
-            <button type="button" class="button secondary small-btn" data-edit-item="${esc(item.id)}">Editar</button>
-            <button type="button" class="button ${archived ? 'secondary' : 'danger'} small-btn" data-archive-item="${esc(item.id)}" data-archived="${archived ? '1' : '0'}">
-              ${archived ? 'Restaurar' : 'Archivar'}
+        return `
+          <article class="stock-card stock-list-item ${low ? 'low-stock' : ''} ${archived ? 'archived-stock' : ''} ${expanded ? 'is-expanded' : ''}" data-stock-item-id="${esc(item.id)}" data-stock-view-item="list">
+            <button type="button" class="stock-list-trigger" id="stockListTrigger-${safeId}" aria-expanded="${expanded}" aria-controls="stockListPanel-${safeId}" data-stock-toggle="${esc(item.id)}">
+              <span class="stock-list-item-name">${esc(item.name)}</span>
+              <span class="stock-list-chevron" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="16" height="16" focusable="false">
+                  <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+                </svg>
+              </span>
             </button>
-          </div>
+            <div class="stock-list-item-collapse" id="stockListPanel-${safeId}" role="region" aria-labelledby="stockListTrigger-${safeId}" aria-hidden="${!expanded}">
+              <div class="stock-list-item-collapse-inner">
+                <div class="stock-list-item-body">
+                  ${detailsHtml}
+                </div>
+              </div>
+            </div>
+          </article>
+        `
+      }
+
+      const detailsHtml = buildStockItemDetailsHtml(item, { includeTitle: true, collapsed: false })
+      return `
+        <article class="stock-card ${low ? 'low-stock' : ''} ${archived ? 'archived-stock' : ''}" data-stock-item-id="${esc(item.id)}" data-stock-view-item="grid">
+          ${detailsHtml}
         </article>
       `
     })
     .join('')
-
-  grid.querySelectorAll('[data-mov-item]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const item = appAuthState.stockItems.find(i => i.id === btn.dataset.movItem)
-      if (!item) return
-      appAuthState.movementTargetItem = item
-      renderStockScreen().then(() => {
-        document.getElementById('stockMovementPanel')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-        document.getElementById('movQuantity')?.focus()
-      })
-    })
-  })
-
-  grid.querySelectorAll('[data-edit-item]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const item = appAuthState.stockItems.find(i => i.id === btn.dataset.editItem)
-      if (!item) return
-      appAuthState.editingStockItem = item
-      appAuthState.draftCompatibilities = (item.compatibilities || []).map(c => ({ ...c }))
-      renderStockScreen().then(() => {
-        const details = document.getElementById('stockFormDetails')
-        if (details) {
-          details.open = true
-          details.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        }
-      })
-    })
-  })
 
   if (filtered.length > appAuthState.stockVisibleCount) {
     const more = document.createElement('button')
     more.type = 'button'
     more.className = 'button secondary list-load-more'
     more.textContent = `Mostrar más productos (${appAuthState.stockVisibleCount} de ${filtered.length})`
-    more.onclick = () => { appAuthState.stockVisibleCount += 40; renderStockItemsGrid(); persistCurrentNavigationState() }
+    more.onclick = () => {
+      appAuthState.stockVisibleCount += 40
+      renderStockItemsGrid()
+      persistCurrentNavigationState()
+    }
     grid.append(more)
   }
-  grid.querySelectorAll('[data-archive-item]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const activeMembership = getActiveMembership()
-      if (!activeMembership?.workshop) return
-      const itemId = btn.dataset.archiveItem
-      const isCurrentlyArchived = btn.dataset.archived === '1'
-      try {
-        const updatedRow = await archiveStockItem(activeMembership.workshop.id, itemId, !isCurrentlyArchived)
-        appAuthState.stockItems = appAuthState.stockItems.map(i =>
-          i.id === itemId
-            ? { ...i, ...(updatedRow || {}), archived_at: !isCurrentlyArchived ? updatedRow?.archived_at || new Date().toISOString() : null }
-            : i
-        )
-        await renderStockScreen({ force: true })
-        setStockAlert(
-          'success',
-          isCurrentlyArchived ? 'Producto restaurado al inventario activo.' : 'Producto archivado correctamente.'
-        )
-      } catch (err) {
-        setStockAlert('error', err.message || 'No se pudo cambiar el estado de archivo del producto.')
-      }
-    })
-  })
 }
 
 function renderMovementHistorySection() {
@@ -4027,6 +4359,7 @@ async function handleExpiredSession() {
   appAuthState.activeWorkshopProfile = null
   localStorage.removeItem('mitaller_active_workshop_id')
   appAuthState.isSessionBootstrapped = false
+  resetStockViewMemoryState()
   await enforceRouteProtection('Tu sesión expiró por seguridad. Volvé a iniciar sesión para continuar.')
 }
 
@@ -4094,10 +4427,16 @@ async function initializeAuthenticatedSession(session) {
   appAuthState.user = session?.user || null
 
   if (!appAuthState.user) {
+    resetStockViewMemoryState()
     appAuthState.isSessionBootstrapped = false
     await enforceRouteProtection()
     return
   }
+
+  const initialStockUid = String(appAuthState.user.id)
+  appAuthState.stockViewModeUserId = initialStockUid
+  appAuthState.stockViewMode = readStockViewPreference(initialStockUid)
+  appAuthState.expandedStockItemIds = new Set()
 
   try {
     // Desbloquear únicamente los datos locales asociados a este propietario autenticado
@@ -4234,8 +4573,25 @@ function syncActiveJobFromDom() {
     const field = el.dataset.field
     const line = j.quote[idx]
     if (!line || !field) return
+    const hasExplicitCategory =
+      line.category !== undefined && line.category !== null && String(line.category).trim() !== ''
+    const hasExplicitUnit =
+      line.unit !== undefined && line.unit !== null && String(line.unit).trim() !== ''
     if (field === 'description') {
       line.description = el.value ?? ''
+    } else if (field === 'category') {
+      const existingNorm = hasExplicitCategory ? normalizeBudgetCategory(line.category) : null
+      const nextNorm = normalizeBudgetCategory(el.value)
+      if (
+        el.dataset.userModified === 'true' ||
+        (hasExplicitCategory && existingNorm !== null && nextNorm !== existingNorm)
+      ) {
+        line.category = el.value ?? ''
+      }
+    } else if (field === 'unit') {
+      if (el.dataset.userModified === 'true' || (hasExplicitUnit && el.value !== line.unit)) {
+        line.unit = el.value ?? ''
+      }
     } else if (field === 'qty' || field === 'price') {
       line[field] = Math.max(0, Number(el.value) || 0)
     } else {
@@ -4254,6 +4610,12 @@ function syncActiveJobFromDom() {
         zoneName: line.zoneName,
         description: line.description
       }
+      if (line.category !== undefined && line.category !== null && String(line.category).trim() !== '') {
+        nextPieceQuote.category = String(line.category)
+      } else {
+        delete nextPieceQuote.category
+      }
+      j.pieceQuotes[line.sourceKey] = nextPieceQuote
     }
   })
 
@@ -4586,25 +4948,8 @@ export function wireNavigationPersistence() {
   if (typeof origRenderInspection === 'function') {
     window.renderInspection = function (...args) {
       const res = origRenderInspection.apply(this, args)
-    const hasExplicitCategory =
-      line.category !== undefined && line.category !== null && String(line.category).trim() !== ''
-    const hasExplicitUnit =
-      line.unit !== undefined && line.unit !== null && String(line.unit).trim() !== ''
       restorePieceDomStateAfterRender()
       return res
-    } else if (field === 'category') {
-      const existingNorm = hasExplicitCategory ? normalizeBudgetCategory(line.category) : null
-      const nextNorm = normalizeBudgetCategory(el.value)
-      if (
-        el.dataset.userModified === 'true' ||
-        (hasExplicitCategory && existingNorm !== null && nextNorm !== existingNorm)
-      ) {
-        line.category = el.value ?? ''
-      }
-    } else if (field === 'unit') {
-      if (el.dataset.userModified === 'true' || (hasExplicitUnit && el.value !== line.unit)) {
-        line.unit = el.value ?? ''
-      }
     }
   }
 
@@ -4623,12 +4968,6 @@ export function wireNavigationPersistence() {
         persistCurrentNavigationState({ activePieceKey: key })
       }
     }
-      if (line.category !== undefined && line.category !== null && String(line.category).trim() !== '') {
-        nextPieceQuote.category = String(line.category)
-      } else {
-        delete nextPieceQuote.category
-      }
-      j.pieceQuotes[line.sourceKey] = nextPieceQuote
     pieceListEl.addEventListener('click', recordPieceInteraction)
     pieceListEl.addEventListener('input', recordPieceInteraction)
     pieceListEl.addEventListener('focusin', recordPieceInteraction)
@@ -4822,6 +5161,20 @@ export function wireEnhancedBudgetAndSettings() {
                 )}</td><td>${moneyFn(info.price)}</td><td>${moneyFn(info.subtotal)}</td></tr>`
               })
               .join('')
+      const categoryTotalsHtml = (t.nonChapaPinturaGroups || [])
+        .map(g => `<div><span>${esc(g.categoryLabel)}</span><b>${moneyFn(g.subtotal)}</b></div>`)
+        .join('')
+
+      const vehicleLabel = formatVehicleDisplayLabel(j.rec)
+      const plateUpper = String(j.rec?.patente || '').trim().toUpperCase()
+      const vehicleYear = getVehicleYear(j.rec)
+      const vehicleDetailsLine = [
+        plateUpper ? `Patente: <b>${esc(plateUpper)}</b>` : '',
+        vehicleYear ? `Año: <b>${esc(vehicleYear)}</b>` : '',
+        paintType ? `Pintura: <b>${esc(paintType)}</b>` : ''
+      ]
+        .filter(Boolean)
+        .join(' · ')
 
       const printDoc = document.getElementById('printDocument')
       if (printDoc) {
@@ -5159,22 +5512,9 @@ export async function initAuthAndAdmin() {
       appAuthState.unresolvedConflicts = []
       appAuthState.activePieceKey = null
       appAuthState.openPieceDetailsKeys = []
+      resetStockViewMemoryState()
       renderHeaderNavigation()
       routeInitializedFor = null
-      const categoryTotalsHtml = (t.nonChapaPinturaGroups || [])
-        .map(g => `<div><span>${esc(g.categoryLabel)}</span><b>${moneyFn(g.subtotal)}</b></div>`)
-        .join('')
-
-      const vehicleLabel = formatVehicleDisplayLabel(j.rec)
-      const plateUpper = String(j.rec?.patente || '').trim().toUpperCase()
-      const vehicleYear = getVehicleYear(j.rec)
-      const vehicleDetailsLine = [
-        plateUpper ? `Patente: <b>${esc(plateUpper)}</b>` : '',
-        vehicleYear ? `Año: <b>${esc(vehicleYear)}</b>` : '',
-        paintType ? `Pintura: <b>${esc(paintType)}</b>` : ''
-      ]
-        .filter(Boolean)
-        .join(' · ')
       await getAppRouter().navigate({ name: 'jobs' }, { replace: true })
       return
     }
