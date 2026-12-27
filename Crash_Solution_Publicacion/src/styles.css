@@ -2055,3 +2055,153 @@ textarea.input-field-error {
     animation: none !important;
   }
 }
+
+/* Fase 3 — Tipografía de pantalla adaptable. Los PDF conservan sus estilos. */
+@media screen {
+  :root {
+    --screen-caption: .8125rem;
+    --screen-label: .875rem;
+    --screen-text: 1rem;
+    --screen-control: 1rem;
+    --screen-heading: 1.375rem;
+    --screen-title: 1.875rem;
+  }
+
+  body { font-size: var(--screen-text); line-height: 1.5; }
+  h1, .work-title h1, .unified-screen-top h1, .personal-profile-top h2 {
+    font-size: var(--screen-title);
+    line-height: 1.2;
+  }
+  h2, .zone-panel .section-heading h2, .pieces-panel .piece-heading h2,
+  .personal-profile-identity h3, .app-error-modal-headings h2 {
+    font-size: var(--screen-heading);
+    line-height: 1.3;
+  }
+  h3, .job-card h3, .settings-group-header h3,
+  .personal-profile-section-heading h3, .admin-item-info h4,
+  .stock-list-item-name, .piece-name, .budget-mode-heading strong,
+  .budget-mode-btn strong, .paint-type-title, .piece-quote-title,
+  .summary-category-title, .auth-public-brand-text strong {
+    font-size: var(--screen-text);
+    line-height: 1.4;
+  }
+  .personal-profile-section-heading h3 { font-size: calc(var(--screen-text) + .125rem); }
+  .app-error-modal-message { font-size: var(--screen-text); line-height: 1.5; }
+  .subtitle, .section-loading, .job-card .customer, .job-card .card-total,
+  .personal-profile-top > p:last-child, .personal-profile-section-heading p,
+  .personal-profile-contact dd, .admin-item-info p, .stock-meta-list,
+  .movement-row, .app-error-modal-solution,
+  .customer-suggestion, .notice, #toast, .total-panel > div,
+  .category-totals-breakdown .total-breakdown-row {
+    font-size: var(--screen-label);
+    line-height: 1.5;
+  }
+  .form-grid > label, .full-field, .budget-status > label, .budget-bottom label,
+  dialog > label, .auth-form label, .stock-compat-filters label,
+  .compat-row-item label, .personal-profile-fields label, .personal-profile-contact dt,
+  .workshop-selector-label, .quote-line label, .intervention-field,
+  .damage-details label, .work-options label, .stock-view-label,
+  .budget-mode-notice, .auth-alert, .map-summary, .quiet-details summary,
+  .damage-details summary, .stage-footer > span, .budget-mode-btn small,
+  .piece-quote-subtotal, .summary-category-subtotal, .intervention-subtotal {
+    font-size: var(--screen-label);
+    line-height: 1.4;
+  }
+  .small, .eyebrow, .brand small, .dashboard-stat span,
+  .job-card .card-date, .form-footer small, .map-summary span,
+  .piece-name small, .pager span, .line-subtotal, .total-panel small,
+  .budget-status .small, .role-chip, .status-tag, .stock-category-tag,
+  .stock-alert-tag, .stock-ok-tag, .compat-chip, .conn-badge, .user-badge,
+  .personal-profile-role, .personal-profile-workshop, .field-error-hint,
+  .app-error-modal-headings .eyebrow, .app-error-modal-solution strong,
+  .piece-quote-zone, .intervention-badge, .intervention-unit-hint,
+  .summary-category-count, .activation-account-label, .auth-public-brand-text span,
+  .settings-current-email-label, .settings-pending-email-pill {
+    font-size: var(--screen-caption);
+    line-height: 1.4;
+  }
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea,
+  .list-controls select, .quote-line input, .quote-line select,
+  .intervention-field input, .piece-category-select, .quote-line-category select,
+  .personal-profile-fields input, .admin-item-actions select,
+  .compat-row-item select, .workshop-selector-card .workshop-switcher {
+    font-size: var(--screen-control);
+  }
+  .button, .button.small-btn, .pager .button, .stage-footer > .button,
+  .text-button, .piece-heading > .text-button, .nav-pill, .auth-tab,
+  .steps button, .system-button, .piece-state, .type-option, .paint-pill,
+  .stock-view-option, .profile-back, .profile-dropdown > button {
+    font-size: var(--screen-label);
+    line-height: 1.35;
+    min-height: 44px;
+    white-space: normal;
+  }
+  .steps button > span { font-size: var(--screen-caption); flex-shrink: 0; }
+  .reset-piece { font-size: var(--screen-caption); }
+  .brand { font-size: 1rem; }
+  .status-tag, .piece-name small, .pager span { white-space: normal; }
+  .job-card-top, .piece-name, .dashboard-stat, .piece-quote-header {
+    flex-wrap: wrap;
+  }
+  .piece-quote-subtotal b, .summary-category-subtotal b, .intervention-subtotal b,
+  .personal-profile-workshop strong, .settings-current-email-box strong,
+  .activation-account-badge strong, .movement-delta { font-size: var(--screen-text); }
+  .total-panel .grand-total { font-size: 1.5rem; }
+  .profile-toggle { width: 44px; height: 44px; }
+}
+
+/* Tablet: readable controls and wrapping layouts in both orientations. */
+@media screen and (min-width: 681px) and (max-width: 1366px) and (any-pointer: coarse) {
+  :root {
+    --screen-caption: .875rem;
+    --screen-label: 1rem;
+    --screen-text: 1.125rem;
+    --screen-control: 1.125rem;
+    --screen-heading: 1.5rem;
+    --screen-title: 2.125rem;
+  }
+  .app-header .primary-navigation { flex-wrap: wrap; }
+  .dashboard-stat { align-items: flex-start; }
+  .icon-button { width: 44px; height: 44px; }
+  .quote-line-qty input, .quote-line-unit input { padding-inline: 6px; }
+  .button, .button.small-btn, .pager .button, .stage-footer > .button,
+  .nav-pill, .auth-tab, .steps button, .system-button, .piece-state,
+  .type-option, .paint-pill, .stock-view-option { min-height: 48px; }
+  .piece-category-select { min-height: 44px; }
+  .car-map { max-width: 340px; }
+  .zone-hotspot { font-size: .75rem; line-height: 1.2; min-height: 48px; }
+  .zone-hotspot small, .orientation { font-size: .6875rem; }
+}
+
+@media screen and (min-width: 681px) and (max-width: 960px) {
+  .inspection-layout { grid-template-columns: minmax(0, 1fr); }
+  .job-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .quote-line { grid-template-columns: repeat(2, minmax(0, 1fr)) 32px; }
+  .quote-line .quote-line-desc, .quote-line .quote-line-category { grid-column: 1 / -1; }
+  .piece-intervention-row, .summary-category-row.is-inspection-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 32px;
+    gap: 10px;
+  }
+  .piece-intervention-row .intervention-title,
+  .summary-category-row.is-inspection-row .intervention-title { grid-column: 1 / -1; }
+  .piece-intervention-row .intervention-subtotal,
+  .summary-category-row.is-inspection-row .intervention-subtotal { grid-column: 1 / 3; }
+  .summary-budget-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .summary-budget-row .intervention-title,
+  .summary-budget-row .intervention-subtotal { grid-column: 1 / -1; }
+  .budget-bottom { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media screen and (max-width: 680px) {
+  :root { --screen-title: 1.625rem; --screen-heading: 1.25rem; }
+  .brand { font-size: .875rem; }
+  .brand small { font-size: .6875rem; }
+  .steps button { font-size: .8125rem; flex-wrap: wrap; min-width: 0; }
+  .steps button > span { font-size: .75rem; }
+  .dashboard-stat span { font-size: .75rem; overflow-wrap: anywhere; }
+  .dashboard-stat b { font-size: 1.375rem; }
+  .piece-name small, .status-tag { overflow-wrap: anywhere; }
+  .dashboard-stat { min-width: 0; }
+  .budget-status { flex-wrap: wrap; }
+  .zone-hotspot { line-height: 1.2; }
+}
