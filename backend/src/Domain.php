@@ -228,13 +228,16 @@ final class Domain
         return $this->run("SELECT s.* FROM stock_movements s JOIN workshop_members m ON m.workshop_id=s.workshop_id JOIN users u ON u.id=m.user_id WHERE s.workshop_id=? AND m.user_id=? AND u.status='active'".$filter." ORDER BY s.created_at DESC,s.id LIMIT $limit",$params)->fetchAll();
     }
 
-    public function createWorkshop(string $name): array
+    public function createWorkshop(string $name,array $data=[]): array
     {
         $name=self::textValue(['name'=>$name],'name',254,true);
-        return $this->tx(function() use($name){
+        $values=[];
+        foreach(['legal_name','tax_id','phone','whatsapp','email','address'] as $key) $values[]=self::textValue($data,$key,$key==='address'?4096:254);
+        if($values[4]!==null&&$values[4]!==''&&!filter_var($values[4],FILTER_VALIDATE_EMAIL)) throw new DomainError(400,'Correo inválido');
+        return $this->tx(function() use($name,$values){
             if(!$this->run("SELECT id FROM users WHERE id=? AND status='active' FOR UPDATE",[$this->actorId])->fetchColumn()) throw new DomainError(403,'Cuenta inactiva');
             $id=self::uuid();
-            $this->run('INSERT INTO workshops(id,name,created_by) VALUES (?,?,?)',[$id,$name,$this->actorId]);
+            $this->run('INSERT INTO workshops(id,name,created_by,legal_name,tax_id,phone,whatsapp,email,address) VALUES (?,?,?,?,?,?,?,?,?)',[$id,$name,$this->actorId,...$values]);
             $this->run("INSERT INTO workshop_members(workshop_id,user_id,role) VALUES (?,?,'owner')",[$id,$this->actorId]);
             return $this->workshop($id);
         });

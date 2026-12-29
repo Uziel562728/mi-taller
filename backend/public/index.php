@@ -79,10 +79,17 @@ try {
         $auth->finishPassword(field($data,'token'),field($data,'password'),$ip);
         $auth->logout($token);cookie('');respond(['ok'=>true]);
     }
-    if ($route==='auth/logout') {$auth->logout($token);cookie('');respond(['ok'=>true]);}
+    if ($route==='auth/logout') {
+        if(isset($data['expected_user_id'])&&$auth->user($token)['id']!==field($data,'expected_user_id')) throw new DomainError(403,'La cuenta activa cambió.');
+        $auth->logout($token);cookie('');respond(['ok'=>true]);
+    }
     $user=$auth->user($token);
     if(isset($data['expected_user_id'])&&field($data,'expected_user_id')!==$user['id']) throw new DomainError(403,'La cuenta activa cambió.');
-    if ($route==='auth/session') respond(['ok'=>true,'user'=>$user,'profile'=>$auth->profile($user['id']),'workshops'=>$auth->workshops($user['id'])]);
+    if ($route==='auth/session') {
+        if(isset($_GET['expected_user_id'])&&field($_GET,'expected_user_id')!==$user['id']) throw new DomainError(403,'La cuenta activa cambió.');
+        $expires=(int)$user['expires_at'];unset($user['expires_at']);
+        respond(['ok'=>true,'user'=>$user,'expires_at'=>$expires,'profile'=>$auth->profile($user['id']),'workshops'=>$auth->workshops($user['id'])]);
+    }
     if ($route==='auth/password') {
         $auth->changePassword($token,field($data,'current_password'),field($data,'password'),$ip);
         cookie('');respond(['ok'=>true]);
@@ -92,13 +99,14 @@ try {
     if($route==='logo/read'||$route==='logo/upload'){
         $store=new LogoStore($db,$user['id'],$config['private_storage']??'',$_SERVER['DOCUMENT_ROOT']??'');
         if($route==='logo/read'){
-            $file=$store->read(field($_GET,'workshop_id'));
+            if(isset($_GET['expected_user_id'])&&field($_GET,'expected_user_id')!==$user['id']) throw new DomainError(403,'La cuenta activa cambió.');
+            $file=$store->read(field($_GET,'workshop_id'),isset($_GET['object_path'])?field($_GET,'object_path'):null);
             header('Content-Type: '.$file['type']);header('Content-Length: '.$file['size']);header('Content-Disposition: inline');header("Content-Security-Policy: default-src 'none'; sandbox");
             readfile($file['path']);exit;
         }
         respond(['ok'=>true,'logo_path'=>$store->upload(field($data,'workshop_id'),field($data,'base64'))]);
     }
-    if($route==='workshop/create') respond(['ok'=>true,'workshop'=>$domain->createWorkshop(field($data,'name'))]);
+    if($route==='workshop/create') respond(['ok'=>true,'workshop'=>$domain->createWorkshop(field($data,'name'),$data)]);
     $workshop=field($data,'workshop_id');
     switch ($route) {
         case 'admin/members':

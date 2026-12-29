@@ -76,7 +76,7 @@ final class Auth
     {
         if (!self::validToken($token)) throw new DomainError(401,'Iniciá sesión.');
         $hash=self::hash($token);
-        $u=$this->run("SELECT u.id,u.email FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP(6) AND s.last_seen_at>UTC_TIMESTAMP(6)-INTERVAL 30 MINUTE AND u.status='active'",[$hash])->fetch();
+        $u=$this->run("SELECT u.id,u.email,TIMESTAMPDIFF(SECOND,'1970-01-01 00:00:00',s.expires_at) AS expires_at FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP(6) AND s.last_seen_at>UTC_TIMESTAMP(6)-INTERVAL 30 MINUTE AND u.status='active'",[$hash])->fetch();
         if (!$u) throw new DomainError(401,'Tu sesión expiró.');
         $this->run('UPDATE auth_sessions SET last_seen_at=UTC_TIMESTAMP(6) WHERE token_hash=? AND last_seen_at<UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE',[$hash]);
         return $u;

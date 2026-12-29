@@ -20,10 +20,11 @@ final class LogoStore
     {
         $q=$this->db->prepare($sql);$q->execute($params);return $q;
     }
-    public function read(string $workshop): array
+    public function read(string $workshop,?string $expectedPath=null): array
     {
         Domain::validateUuid($workshop);
-        $row=$this->query("SELECT f.sha256,f.bytes,f.content_type FROM workshops w JOIN storage_manifest f ON f.workshop_id=w.id AND f.bucket='workshop-logos' AND f.object_path=w.logo_path JOIN workshop_members m ON m.workshop_id=w.id JOIN users u ON u.id=m.user_id WHERE w.id=? AND m.user_id=? AND u.status='active'",[$workshop,$this->actorId])->fetch();
+        $row=$this->query("SELECT f.sha256,f.bytes,f.content_type,f.object_path FROM workshops w JOIN storage_manifest f ON f.workshop_id=w.id AND f.bucket='workshop-logos' AND f.object_path=w.logo_path JOIN workshop_members m ON m.workshop_id=w.id JOIN users u ON u.id=m.user_id WHERE w.id=? AND m.user_id=? AND u.status='active'",[$workshop,$this->actorId])->fetch();
+        if($expectedPath!==null&&($row['object_path']??null)!==$expectedPath) throw new DomainError(404,'Logo actualizado o no disponible');
         if(!$row||!preg_match('/^[a-f0-9]{64}$/D',$row['sha256']??'')||!in_array($row['content_type'],['image/png','image/jpeg','image/webp'],true)) throw new DomainError(404,'Logo no disponible');
         $path=$this->dir.DIRECTORY_SEPARATOR.$row['sha256'];
         if(is_link($path)||!is_file($path)||filesize($path)!==(int)$row['bytes']||hash_file('sha256',$path)!==$row['sha256']) throw new DomainError(404,'Logo no disponible');

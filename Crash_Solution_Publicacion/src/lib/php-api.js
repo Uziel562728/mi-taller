@@ -17,9 +17,15 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
     throw new Error('La API debe estar en el mismo origen HTTPS de MiTaller.')
   }
 
+  let expectedUserId = null
+  const publicRoutes = new Set(['auth/login','auth/register','auth/reset','auth/finish'])
   async function request(route, data) {
+    if (expectedUserId && data?.expected_user_id && data.expected_user_id !== expectedUserId) {
+      throw new PhpApiError(403, 'La cuenta activa cambió.')
+    }
     const url = new URL(base)
     url.searchParams.set('route', route)
+    if (route === 'auth/session' && expectedUserId) url.searchParams.set('expected_user_id',expectedUserId)
     let response
     try {
       response = await fetchImpl(url.href, {
@@ -29,7 +35,8 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
         redirect: 'error',
         headers: data === undefined ? { Accept: 'application/json' } :
           { Accept: 'application/json', 'Content-Type': 'application/json' },
-        ...(data === undefined ? {} : { body: JSON.stringify(data) })
+        ...(data === undefined ? {} : { body: JSON.stringify(expectedUserId && !publicRoutes.has(route) ?
+          {...data, expected_user_id: expectedUserId} : data) })
       })
     } catch {
       throw new PhpApiError(0, 'No se pudo conectar con MiTaller. Revisá tu conexión.')
@@ -45,6 +52,7 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
   }
 
   return Object.freeze({
+    bindUser: id => { expectedUserId = id || null },
     health: () => request('health'),
     session: () => request('auth/session'),
     login: (email, password) => request('auth/login', { email, password }),
@@ -54,7 +62,7 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
     finishPassword: (token, password) => request('auth/finish', { token, password }),
     changePassword: (current_password, password) => request('auth/password', { current_password, password }),
     updateProfile: ({display_name,phone=null}) => request('profile/update',{display_name,phone}),
-    createWorkshop: name => request('workshop/create',{name}),
+    createWorkshop: (name, data = {}) => request('workshop/create',{...data,name}),
     members: workshop_id => request('admin/members',{workshop_id}),
     setMemberRole: (workshop_id,user_id,role) => request('admin/role',{workshop_id,user_id,role}),
     removeMember: (workshop_id,user_id) => request('admin/remove',{workshop_id,user_id}),
@@ -66,6 +74,21 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
       url.searchParams.set('route','logo/read')
       url.searchParams.set('workshop_id',workshop_id)
       return url.href
+    },
+    readLogo: async (workshop_id, object_path) => {
+      if (!expectedUserId) throw new PhpApiError(401, 'Iniciá sesión.')
+      const url = new URL(base)
+      url.searchParams.set('route','logo/read')
+      url.searchParams.set('workshop_id',workshop_id)
+      url.searchParams.set('object_path',object_path)
+      url.searchParams.set('expected_user_id',expectedUserId)
+      const response = await fetchImpl(url.href,{credentials:'same-origin',cache:'no-store',redirect:'error'})
+      if (!response.ok) throw new PhpApiError(response.status,'Logo no disponible.')
+      const blob = await response.blob()
+      if (!['image/png','image/jpeg','image/webp'].includes(blob.type) || blob.size > 2097152) {
+        throw new PhpApiError(400,'Imagen inválida.')
+      }
+      return blob
     },
     uploadLogo: (workshop_id,base64) => request('logo/upload',{workshop_id,base64}),
     listStock: (workshop_id,{limit=100,offset=0}={}) => request('stock/list',{workshop_id,limit,offset}),

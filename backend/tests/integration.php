@@ -63,6 +63,7 @@ $db->prepare('UPDATE users SET password_hash=? WHERE id=?')->execute([Auth::pass
 fails(401,fn()=>$auth->login('test0@example.invalid','wrong','192.0.2.1'));
 $session=$auth->login('test0@example.invalid',$pass,'192.0.2.1');
 check($auth->user($session['token'])['id']===$owner,'Verified session identity');
+check((int)$auth->user($session['token'])['expires_at']>time(),'Server session expiry');
 check(count($auth->workshops($owner))===1 && $auth->workshops($owner)[0]['role']==='owner','Membership lookup');
 check($db->query('SELECT token_hash FROM auth_sessions')->fetchColumn()!==$session['token'],'No raw session tokens');
 $auth->logout($session['token']);fails(401,fn()=>$auth->user($session['token']));
@@ -114,7 +115,8 @@ $invited=$auth->login('invite@example.invalid',$pass,'192.0.2.4');
 check($auth->workshops($invited['user']['id'])[0]['role']==='staff','Invitation activation');
 $a->changeMember($w,$other,null);
 fails(403,fn()=>$b->members($w));
-$newWorkshop=$a->createWorkshop('Otro taller');
+$newWorkshop=$a->createWorkshop('Otro taller',['legal_name'=>'Razón social','phone'=>'123456']);
+check($newWorkshop['legal_name']==='Razón social'&&$newWorkshop['phone']==='123456','Workshop details saved atomically');
 check($newWorkshop['created_by']===$owner,'New workshop owner');
 $storage=sys_get_temp_dir().'/mitaller-test-'.bin2hex(random_bytes(8));
 mkdir($storage,0700);
@@ -126,6 +128,8 @@ try {
     fails(403,fn()=>$foreign->upload($w,$image));
     $path=$logo->upload($w,$image);
     check(str_starts_with($path,$w.'/logo-') && $logo->read($w)['type']==='image/png','Private logo stored');
+    check($logo->read($w,$path)['type']==='image/png','Expected logo path');
+    fails(404,fn()=>$logo->read($w,$w.'/old-logo.png'));
     fails(404,fn()=>$foreign->read($w));
 } finally {
     foreach(glob($storage.'/*') as $file) if(is_file($file)) unlink($file);
