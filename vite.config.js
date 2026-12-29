@@ -82,15 +82,21 @@ function copyStaticPwaAssets() {
   }
 }
 
-function backendMarker(mode) {
-  const env=loadEnv(mode,import.meta.dirname,'VITE_')
-  const backend=process.env.VITE_MITALLER_BACKEND || env.VITE_MITALLER_BACKEND || 'supabase'
-  if (!['supabase','php'].includes(backend)) throw new Error('Invalid MiTaller backend')
-  if (backend==='php' && !(process.env.VITE_MITALLER_PHP_ENDPOINT || env.VITE_MITALLER_PHP_ENDPOINT)) throw new Error('Missing PHP endpoint')
-  return {name:'mitaller-backend-marker',transformIndexHtml:{order:'pre',handler:html=>html.replace('__MITALLER_BACKEND_MARKER__',backend)}}
+function backendMarker() {
+  let backend='supabase'
+  return {
+    name:'mitaller-backend-marker',
+    configResolved(config) {
+      const env=loadEnv(config.mode,import.meta.dirname,'VITE_')
+      backend=process.env.VITE_MITALLER_BACKEND || env.VITE_MITALLER_BACKEND || 'supabase'
+      if (!['supabase','php'].includes(backend)) throw new Error('Invalid MiTaller backend')
+      if (backend==='php' && !(process.env.VITE_MITALLER_PHP_ENDPOINT || env.VITE_MITALLER_PHP_ENDPOINT)) throw new Error('Missing PHP endpoint')
+    },
+    transformIndexHtml:{order:'pre',handler:html=>html.replace('__MITALLER_BACKEND_MARKER__',backend)}
+  }
 }
 
-export default defineConfig(({mode})=>({
+export default defineConfig({
   root: appRoot,
   server: {
     host: 'localhost',
@@ -104,11 +110,11 @@ export default defineConfig(({mode})=>({
     outDir: '../dist',
     emptyOutDir: true
   },
-  plugins: [backendMarker(mode), retireDevelopmentWorker(), copyStaticPwaAssets()],
+  plugins: [backendMarker(), retireDevelopmentWorker(), copyStaticPwaAssets()],
   test: {
     root: '.',
     environment: 'jsdom',
     include: ['tests/**/*.test.js']
   }
-}))
+})
 

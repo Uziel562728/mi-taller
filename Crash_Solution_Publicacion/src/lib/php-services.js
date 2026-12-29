@@ -95,7 +95,7 @@ export function createPhpServices(api, { uuid = () => globalThis.crypto.randomUU
     members: id => scoped(async () => (await api.members(id)).members.map(m => ({...m, workshop_id:id}))),
     setRole: (id, user, role) => scoped(() => api.setMemberRole(id, user, role)),
     removeMember: (id, user) => scoped(() => api.removeMember(id, user)),
-    invite: (id, email, role) => scoped(() => api.inviteMember(id, email, role)),
+    invite: (id, email, role, profile) => scoped(() => api.inviteMember(id, email, role, profile)),
     stock: id => scoped(async expected => (await allPages(p => api.listStock(id,p),'items',expected)).map(normalizeStock)),
     saveStock: (workshop, id, data, compatibilities, create = false) =>
       scoped(async () => normalizeStock((await api.saveStock(workshop,id || uuid(),data,compatibilities,create)).item)),

@@ -66,7 +66,7 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
     members: workshop_id => request('admin/members',{workshop_id}),
     setMemberRole: (workshop_id,user_id,role) => request('admin/role',{workshop_id,user_id,role}),
     removeMember: (workshop_id,user_id) => request('admin/remove',{workshop_id,user_id}),
-    inviteMember: (workshop_id,email,role) => request('admin/invite',{workshop_id,email,role}),
+    inviteMember: (workshop_id,email,role,profile={}) => request('admin/invite',{...profile,workshop_id,email,role}),
     workshop: workshop_id => request('workshop/read',{workshop_id}),
     updateWorkshop: (workshop_id,data) => request('workshop/update',{...data,workshop_id}),
     logoUrl: workshop_id => {

@@ -307,7 +307,7 @@ export async function inviteOrCreateWorkshopUser({
   }
 
   const redirectTo = buildInvitationRedirect(globalThis.window?.location, import.meta.env.BASE_URL)
-  if (phpServices && client===supabase) return phpServices.invite(workshopId,cleanEmail,targetRole)
+  if (phpServices && client===supabase) return phpServices.invite(workshopId,cleanEmail,targetRole,{display_name:String(displayName||'').trim(),phone:String(phone||'').trim()||null})
   return await sendWorkshopInvitation({
     action: 'invite_user',
     callerId,

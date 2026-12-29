@@ -118,7 +118,7 @@ try {
         case 'admin/invite':
             $email=Auth::email(field($data,'email'));
             $auth->limit('invite',$ip,$email,20,3);
-            $invite=$domain->invite($workshop,$email,field($data,'role'));
+            $invite=$domain->invite($workshop,$email,field($data,'role'),isset($data['display_name'])?field($data,'display_name'):null,isset($data['phone'])?field($data,'phone'):null);
             $sent=false;
             try {$sent=mailLink($config,$email,$invite['token']);} catch(Throwable $e){error_log('MiTaller: invitation mail unavailable');}
             respond(['ok'=>true,'user_id'=>$invite['user_id'],'mail_accepted'=>$sent,'message'=>$sent?'Invitación procesada.':'Cuenta creada; el correo no pudo enviarse. Usá recuperación de contraseña.']);

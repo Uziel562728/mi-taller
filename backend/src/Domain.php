@@ -283,16 +283,19 @@ final class Domain
 
     // Invitation to a new email creates a pending account and membership atomically.
     // Existing accounts must be associated by explicit ID, not silently reset.
-    public function invite(string $workshopId,string $email,string $role): array
+    public function invite(string $workshopId,string $email,string $role,?string $name=null,?string $phone=null): array
     {
         $email=Auth::email($email);
-        return $this->tx(function() use($workshopId,$email,$role){
+        $name=trim($name??'')?:explode('@',$email)[0];
+        $phone=trim($phone??'')?:null;
+        if(strlen($name)>200||($phone!==null&&(!preg_match('/^[+\d\s()-]{6,30}$/D',$phone)||strlen(preg_replace('/\D/','',$phone))<6))) throw new DomainError(400,'Datos de perfil inválidos.');
+        return $this->tx(function() use($workshopId,$email,$role,$name,$phone){
             $caller=$this->lockTeam($workshopId);
             if(!in_array($role,['owner','admin','staff'],true)||($caller!=='owner'&&$role==='owner')) throw new DomainError(403,'Rol no autorizado');
             if($this->run('SELECT id FROM users WHERE email=? FOR UPDATE',[$email])->fetchColumn()) throw new DomainError(409,'La cuenta ya existe. Vinculala por ID de usuario.');
             $id=self::uuid();
             $this->run("INSERT INTO users(id,email,status) VALUES (?,?,'pending_reset')",[$id,$email]);
-            $this->run('INSERT INTO user_profiles(user_id,display_name) VALUES (?,?)',[$id,explode('@',$email)[0]]);
+            $this->run('INSERT INTO user_profiles(user_id,display_name,phone) VALUES (?,?,?)',[$id,$name,$phone]);
             $this->setRoleLocked($workshopId,$id,$role,$caller);
             $token=Auth::token();
             $this->run("INSERT INTO auth_tokens(token_hash,user_id,purpose,expires_at) VALUES (?,?,'verify',UTC_TIMESTAMP(6)+INTERVAL 30 MINUTE)",[hash('sha256',$token),$id]);
