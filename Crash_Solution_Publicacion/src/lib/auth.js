@@ -438,7 +438,14 @@ export function validateEmailChange(newEmail, currentEmail = '') {
 }
 
 export async function requestUserEmailChange(newEmail, options = {}) {
-  if (phpServices && !options.client) throw new Error('El cambio de correo todavía no está habilitado en esta versión de prueba.')
+  if (phpServices && !options.client) {
+    const check=validateEmailChange(newEmail,options.expectedEmail)
+    if(!check.valid) throw new Error(check.error)
+    if(!options.currentPassword) throw new Error('Ingresá tu contraseña actual.')
+    const result=await phpServices.requestEmailChange(check.value,options.currentPassword,options.expectedUserId)
+    return {requiresEmailConfirmation:true,currentEmail:result.current_email,pendingEmail:result.pending_email,
+      user:{new_email:result.pending_email},message:'Confirmá el cambio en ambos correos dentro de 30 minutos.'}
+  }
   const client = options.client || supabase
   if (!client || (!options.client && !isSupabaseConfigured)) {
     throw new Error('Supabase no está configurado.')

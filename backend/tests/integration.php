@@ -22,7 +22,7 @@ function fails(int $status, callable $fn): void {
 $name = getenv('MITALLER_TEST_DB');
 check($name === 'mitaller_test', 'Dedicated test database required');
 $db = Database::connect(['db_host'=>'127.0.0.1','db_port'=>3306,'db_name'=>$name,'db_user'=>'root','db_password'=>getenv('MITALLER_TEST_PASSWORD')]);
-foreach (['001_initial.sql','002_auth.sql'] as $file) {
+foreach (['001_initial.sql','002_auth.sql','003_email_change.sql'] as $file) {
     $schema = file_get_contents(__DIR__ . '/../database/'.$file);
     foreach (explode(';', preg_replace('/^--.*$/m', '', $schema)) as $statement) {
         if (trim($statement) !== '') $db->exec($statement);
@@ -77,6 +77,29 @@ fails(401,fn()=>$auth->login('test0@example.invalid',$pass,'192.0.2.1'));
 $session=$auth->login('test0@example.invalid',$next,'192.0.2.1');
 $auth->changePassword($session['token'],$next,$pass,'192.0.2.1');
 fails(401,fn()=>$auth->user($session['token']));
+$session=$auth->login('test0@example.invalid',$pass,'192.0.2.40');
+fails(401,fn()=>$auth->requestEmailChange($session['token'],'wrong','changed@example.invalid','192.0.2.40'));
+fails(409,fn()=>$auth->requestEmailChange($session['token'],$pass,'test2@example.invalid','192.0.2.40'));
+$change=$auth->requestEmailChange($session['token'],$pass,'changed@example.invalid','192.0.2.40');
+check($change['old_token']!==$change['new_token'],'Distinct confirmation tokens');
+check($auth->user($session['token'])['new_email']==='changed@example.invalid','Pending email visible');
+check($db->query('SELECT old_hash FROM auth_email_changes')->fetchColumn()===hash('sha256',$change['old_token']),'Only hashed tokens stored');
+check(!$auth->confirmEmailChange($change['new_token'],'192.0.2.40'),'First confirmation is not final');
+check($auth->user($session['token'])['email']==='test0@example.invalid','Old email stays active');
+fails(400,fn()=>$auth->confirmEmailChange($change['new_token'],'192.0.2.40'));
+check($auth->confirmEmailChange($change['old_token'],'192.0.2.40'),'Both confirmations complete change');
+fails(400,fn()=>$auth->confirmEmailChange($change['old_token'],'192.0.2.40'));
+fails(401,fn()=>$auth->user($session['token']));
+$session=$auth->login('changed@example.invalid',$pass,'192.0.2.40');
+$change=$auth->requestEmailChange($session['token'],$pass,'test0@example.invalid','192.0.2.40');
+check(!$auth->confirmEmailChange($change['old_token'],'192.0.2.40'),'Old email can confirm first');
+check($auth->confirmEmailChange($change['new_token'],'192.0.2.40'),'Both confirmation orders work');
+$session=$auth->login('test0@example.invalid',$pass,'192.0.2.40');
+$change=$auth->requestEmailChange($session['token'],$pass,'unused@example.invalid','192.0.2.40');
+$auth->changePassword($session['token'],$pass,$next,'192.0.2.40');
+fails(400,fn()=>$auth->confirmEmailChange($change['old_token'],'192.0.2.40'));
+$session=$auth->login('test0@example.invalid',$next,'192.0.2.40');
+$auth->changePassword($session['token'],$next,$pass,'192.0.2.41');
 $pending=$auth->register('new@example.invalid','New User',null,'192.0.2.2');
 check($pending!==null,'Registration awaiting email');
 fails(401,fn()=>$auth->login('new@example.invalid',$pass,'192.0.2.2'));

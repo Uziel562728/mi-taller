@@ -84,6 +84,11 @@ export function createPhpServices(api, { uuid = () => globalThis.crypto.randomUU
       owner = null
       api.bindUser(null)
     },
+    requestEmailChange: (email,current,expected) => scoped(id => {
+      if(expected!==id) throw new PhpApiError(403,'La cuenta activa cambió.')
+      return api.requestEmailChange(email,current)
+    }),
+    confirmEmailChange: token => api.confirmEmailChange(token),
     profile: () => scoped(async expected => (await snapshot(expected)).profile),
     workshops: () => scoped(async expected => (await snapshot(expected)).workshops),
     updateProfile: data => scoped(async () => (await api.updateProfile(data)).profile),

@@ -7,10 +7,17 @@ ini_set('display_errors', '0');
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
-require_once dirname(__DIR__) . '/src/Database.php';
-require_once dirname(__DIR__) . '/src/Domain.php';
-require_once dirname(__DIR__) . '/src/Auth.php';
-require_once dirname(__DIR__) . '/src/LogoStore.php';
+$root=realpath($_SERVER['DOCUMENT_ROOT']??'');
+$private=getenv('MITALLER_BACKEND_DIR') ?: ($root!==false?dirname($root).'/mitaller-private':'');
+$source=realpath($private.'/src');
+if($source===false) $source=realpath(dirname(__DIR__).'/src');
+if($root===false||$source===false||$source===$root||str_starts_with($source,rtrim($root,DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)){
+    http_response_code(503);echo '{"error":"Servicio no disponible."}';exit;
+}
+require_once $source . '/Database.php';
+require_once $source . '/Domain.php';
+require_once $source . '/Auth.php';
+require_once $source . '/LogoStore.php';
 header('Referrer-Policy: no-referrer');
 
 function respond(array $value,int $status=200): never {
@@ -35,13 +42,13 @@ function revision(array $data): int {
 function cookie(string $token): void {
     setcookie(Auth::COOKIE,$token,['expires'=>$token===''?time()-3600:time()+Auth::TTL,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);
 }
-function mailLink(array $config,string $email,string $token): bool {
+function mailLink(array $config,string $email,string $token,bool $emailChange=false): bool {
     $url=$config['app_url']??''; $from=$config['mail_from']??'';
     if (!is_string($url)||!is_string($from)||!filter_var($from,FILTER_VALIDATE_EMAIL)||
         !filter_var($url,FILTER_VALIDATE_URL)||!str_starts_with($url,($config['app_origin']??'').'/')||
         str_contains($url,'#')||str_contains($url,'?')||!str_starts_with($url,'https://')) throw new RuntimeException('Mail configuration incomplete');
-    $sent=mail($email,'MiTaller - Configurar contraseña',
-        "Usá este enlace para configurar o recuperar tu contraseña. Vence en 30 minutos.\n\n".$url.'#update-password&reset_token='.$token."\n\nSi no lo solicitaste, ignorá este correo.",
+    $sent=mail($email,$emailChange?'MiTaller - Confirmar cambio de correo':'MiTaller - Configurar contraseña',
+        ($emailChange?"Confirmá el cambio de correo de tu cuenta. Se requieren ambas confirmaciones.":"Usá este enlace para configurar o recuperar tu contraseña.")." Vence en 30 minutos.\n\n".$url.($emailChange?'#confirm-email&email_token=':'#update-password&reset_token=').$token."\n\nSi no lo solicitaste, ignorá este correo.",
         ['From'=>$from,'MIME-Version'=>'1.0','Content-Type'=>'text/plain; charset=UTF-8']);
     if (!$sent) error_log('MiTaller: password mail delivery failed');
     return $sent;
@@ -49,6 +56,8 @@ function mailLink(array $config,string $email,string $token): bool {
 $route=$_GET['route']??''; $method=$_SERVER['REQUEST_METHOD']??'';
 if (!is_string($route)) respond(['error'=>'Ruta inválida'],400);
 $routes=['health'=>'GET','auth/session'=>'GET','auth/login'=>'POST','auth/logout'=>'POST','auth/register'=>'POST','auth/reset'=>'POST','auth/finish'=>'POST','auth/password'=>'POST','profile/update'=>'POST','workshop/create'=>'POST','workshop/read'=>'POST','workshop/update'=>'POST','logo/read'=>'GET','logo/upload'=>'POST','admin/members'=>'POST','admin/role'=>'POST','admin/remove'=>'POST','admin/invite'=>'POST','jobs/list'=>'POST','jobs/get'=>'POST','jobs/save'=>'POST','jobs/delete'=>'POST','stock/movement'=>'POST','stock/list'=>'POST','stock/save'=>'POST','stock/archive'=>'POST','stock/movements'=>'POST'];
+$routes['auth/email/request']='POST';
+$routes['auth/email/confirm']='POST';
 if (!isset($routes[$route])) respond(['error'=>'Ruta inexistente'],404);
 if ($method!==$routes[$route]) {header('Allow: '.$routes[$route]);respond(['error'=>'Método no permitido'],405);}
 try {
@@ -79,6 +88,9 @@ try {
         $auth->finishPassword(field($data,'token'),field($data,'password'),$ip);
         $auth->logout($token);cookie('');respond(['ok'=>true]);
     }
+    if ($route==='auth/email/confirm') {
+        respond(['ok'=>true,'completed'=>$auth->confirmEmailChange(field($data,'token'),$ip)]);
+    }
     if ($route==='auth/logout') {
         if(isset($data['expected_user_id'])&&$auth->user($token)['id']!==field($data,'expected_user_id')) throw new DomainError(403,'La cuenta activa cambió.');
         $auth->logout($token);cookie('');respond(['ok'=>true]);
@@ -93,6 +105,18 @@ try {
     if ($route==='auth/password') {
         $auth->changePassword($token,field($data,'current_password'),field($data,'password'),$ip);
         cookie('');respond(['ok'=>true]);
+    }
+    if ($route==='auth/email/request') {
+        $change=$auth->requestEmailChange($token,field($data,'current_password'),field($data,'new_email'),$ip);
+        try {
+            $sent=mailLink($config,$change['old_email'],$change['old_token'],true)
+                &&mailLink($config,$change['new_email'],$change['new_token'],true);
+        } catch (Throwable $e) {$sent=false;error_log('MiTaller: email change mail unavailable');}
+        if(!$sent){
+            $auth->cancelEmailChange($user['id'],$change['old_token']);
+            throw new DomainError(503,'No se pudieron enviar ambos correos. Intentá nuevamente.');
+        }
+        respond(['ok'=>true,'current_email'=>$change['old_email'],'pending_email'=>$change['new_email']]);
     }
     if ($route==='profile/update') respond(['ok'=>true,'profile'=>$auth->updateProfile($user['id'],field($data,'display_name'),isset($data['phone'])?field($data,'phone'):null)]);
     $domain=new Domain($db,$user['id']);

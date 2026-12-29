@@ -23,7 +23,7 @@ import {
 import { fetchAllPages } from './lib/paged-query.js'
 import { supabase, isSupabaseConfigured } from './lib/supabase.js'
 import { phpApi, phpServices } from './lib/backend-mode.js'
-import { capturePhpPasswordLink } from './lib/php-api.js'
+import { capturePhpPasswordLink, capturePhpEmailLink } from './lib/php-api.js'
 import {
   ROLE_LABELS,
   isSessionExpired,
@@ -414,6 +414,7 @@ function prepareBudgetDelivery() {
 }
 let initialRecoveryRequested = isPasswordSetupCallback(window.location)
 let phpResetToken = phpApi ? capturePhpPasswordLink(window) : null
+let phpEmailToken = phpApi ? capturePhpEmailLink(window) : null
 let phpMovementAttempt = null
 let phpDraftWrites=Promise.resolve()
 let phpDraftWriteCount=0
@@ -718,6 +719,10 @@ function setSettingsAlert(type, message) {
 }
 
 export function switchAuthMode(mode, alertMsg = '') {
+  if (phpApi && mode !== 'confirm-email') {
+    phpEmailToken=null
+    if(window.location.hash.startsWith('#confirm-email')) window.history.replaceState(null,'',window.location.pathname+window.location.search)
+  }
   if (phpApi && mode !== 'update-password') {
     phpResetToken=null
     appAuthState.passwordFlowContext=null
@@ -731,6 +736,27 @@ export function switchAuthMode(mode, alertMsg = '') {
 function renderAuthScreen() {
   const authScreen = document.getElementById('authScreen')
   if (!authScreen) return
+
+  if(phpApi && appAuthState.authMode==='confirm-email' && phpEmailToken){
+    authScreen.innerHTML='<div class="auth-card"><h1>Confirmar cambio de correo</h1><p>Confirmá solamente si solicitaste cambiar el correo de tu cuenta. Deben verificarse ambos correos.</p><p id="phpEmailStatus" role="status"></p><button type="button" class="button primary" id="phpEmailConfirm">Confirmar cambio</button><button type="button" class="button secondary" id="phpEmailCancel">Volver al inicio</button></div>'
+    const confirmButton=document.getElementById('phpEmailConfirm')
+    const cancelButton=document.getElementById('phpEmailCancel')
+    confirmButton.addEventListener('click',async()=>{
+      if(!phpEmailToken || confirmButton.disabled)return
+      confirmButton.disabled=true
+      cancelButton.disabled=true
+      try{
+        const result=await phpServices.confirmEmailChange(phpEmailToken)
+        switchAuthMode('login',result.completed?'Correo actualizado. Iniciá sesión con el nuevo correo.':'Correo confirmado. Falta confirmar el otro enlace.')
+      }catch(err){
+        document.getElementById('phpEmailStatus').textContent=err.message
+        confirmButton.disabled=false
+        cancelButton.disabled=false
+      }
+    })
+    cancelButton.addEventListener('click',()=>switchAuthMode('login'))
+    return
+  }
 
   const mode = appAuthState.authMode
   const isLogin = mode === 'login'
@@ -4198,7 +4224,7 @@ export async function renderSettingsScreen() {
   }
 
   const currentUserEmail = String(appAuthState.user?.email || '').trim().toLowerCase()
-  const storedPendingEmail = readPendingEmailChange()
+  const storedPendingEmail = phpApi ? null : readPendingEmailChange()
   const matchingStoredPending =
     storedPendingEmail &&
     appAuthState.user?.id &&
@@ -4254,12 +4280,13 @@ export async function renderSettingsScreen() {
             }
           </div>
 
-          ${phpApi ? '<p class="muted">El cambio de correo aún no está habilitado en esta versión de prueba.</p>' : `<form id="settingsEmailForm" class="auth-form" novalidate style="margin-top:14px">
+          <form id="settingsEmailForm" class="auth-form" novalidate style="margin-top:14px">
+            ${phpApi ? '<label>Contraseña actual <span class="required">*</span><input id="settingsEmailPassword" type="password" required autocomplete="current-password"></label>' : ''}
             <label for="settingsNewEmail">Nuevo correo electrónico <span class="required">*</span>
               <input id="settingsNewEmail" type="email" required autocomplete="email" maxlength="254" placeholder="nuevo@correo.com">
             </label>
             <button type="submit" class="button secondary" id="settingsUpdateEmailBtn">Cambiar correo electrónico</button>
-          </form>`}
+          </form>
         </div>
 
         <details class="quiet-details" open>
@@ -4358,7 +4385,8 @@ export async function renderSettingsScreen() {
     try {
       const result = await requestUserEmailChange(requestedEmail, {
         expectedUserId: appAuthState.user?.id || null,
-        expectedEmail: appAuthState.user?.email || null
+        expectedEmail: appAuthState.user?.email || null,
+        currentPassword: document.getElementById('settingsEmailPassword')?.value
       })
 
       if (result.user) {
@@ -4369,7 +4397,7 @@ export async function renderSettingsScreen() {
       }
 
       if (result.requiresEmailConfirmation) {
-        recordPendingEmailChange({
+        if(!phpApi) recordPendingEmailChange({
           userId: appAuthState.user?.id,
           currentEmail: result.currentEmail,
           newEmail: result.pendingEmail
@@ -4401,6 +4429,8 @@ export async function renderSettingsScreen() {
     } catch (err) {
       setSettingsAlert('error', err.message || 'No se pudo iniciar el cambio de correo electrónico.')
     } finally {
+      const currentPasswordInput=document.getElementById('settingsEmailPassword')
+      if(currentPasswordInput)currentPasswordInput.value=''
       if (btn) {
         btn.disabled = false
         btn.textContent = 'Cambiar correo electrónico'
@@ -4484,6 +4514,13 @@ export async function enforceRouteProtection(expiredMessage = '') {
   const authScreen = document.getElementById('authScreen')
   const mainApp = document.getElementById('mainAppContainer')
   const flowCtx = appAuthState.passwordFlowContext
+  if (phpEmailToken) {
+    appAuthState.authMode='confirm-email'
+    if(mainApp)mainApp.hidden=true
+    if(authScreen){authScreen.hidden=false;renderAuthScreen()}
+    renderHeaderNavigation()
+    return
+  }
   if (phpResetToken) {
     appAuthState.authMode='update-password'
     if(mainApp)mainApp.hidden=true
@@ -5445,6 +5482,15 @@ export async function initAuthAndAdmin() {
   if (phpApi) {
     initialRecoveryRequested=false
     bindOfflineListeners()
+    if(phpEmailToken){
+      await enforceRouteProtection()
+      return
+    }
+    if(window.location.hash.startsWith('#confirm-email')){
+      window.history.replaceState(null,'',window.location.pathname+window.location.search)
+      await enforceRouteProtection('El enlace de confirmación no es válido o ya no está disponible.')
+      return
+    }
     if (phpResetToken) {
       appAuthState.passwordFlowContext={flowType:'recovery',verified:false}
       await enforceRouteProtection()

@@ -79,6 +79,7 @@ final class Auth
         $u=$this->run("SELECT u.id,u.email,TIMESTAMPDIFF(SECOND,'1970-01-01 00:00:00',s.expires_at) AS expires_at FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP(6) AND s.last_seen_at>UTC_TIMESTAMP(6)-INTERVAL 30 MINUTE AND u.status='active'",[$hash])->fetch();
         if (!$u) throw new DomainError(401,'Tu sesión expiró.');
         $this->run('UPDATE auth_sessions SET last_seen_at=UTC_TIMESTAMP(6) WHERE token_hash=? AND last_seen_at<UTC_TIMESTAMP(6)-INTERVAL 1 MINUTE',[$hash]);
+        $u['new_email']=$this->run('SELECT new_email FROM auth_email_changes WHERE user_id=? AND expires_at>UTC_TIMESTAMP(6)',[$u['id']])->fetchColumn() ?: null;
         return $u;
     }
 
@@ -161,6 +162,7 @@ final class Auth
             $this->run("UPDATE users SET password_hash=?,status='active' WHERE id=?",[$hash,$id]);
             $this->run('DELETE FROM auth_tokens WHERE user_id=?',[$id]);
             $this->run('DELETE FROM auth_sessions WHERE user_id=?',[$id]);
+            $this->run('DELETE FROM auth_email_changes WHERE user_id=?',[$id]);
         });
     }
 
@@ -176,6 +178,62 @@ final class Auth
             $this->run('UPDATE users SET password_hash=? WHERE id=?',[$hash,$u['id']]);
             $this->run('DELETE FROM auth_sessions WHERE user_id=?',[$u['id']]);
             $this->run('DELETE FROM auth_tokens WHERE user_id=?',[$u['id']]);
+            $this->run('DELETE FROM auth_email_changes WHERE user_id=?',[$u['id']]);
         });
+    }
+
+    public function requestEmailChange(string $token,string $current,string $newEmail,string $ip): array
+    {
+        $u=$this->user($token); $newEmail=self::email($newEmail);
+        $this->limit('email-change',$ip,$u['email'],15,5);
+        if(strlen($current)>72 || str_contains($current,"\0")) throw new DomainError(401,'Contraseña incorrecta.');
+        return $this->tx(function() use($u,$token,$current,$newEmail){
+            $row=$this->run("SELECT email,password_hash FROM users WHERE id=? AND status='active' FOR UPDATE",[$u['id']])->fetch();
+            $active=$this->run('SELECT token_hash FROM auth_sessions WHERE token_hash=? AND user_id=? AND expires_at>UTC_TIMESTAMP(6) AND last_seen_at>UTC_TIMESTAMP(6)-INTERVAL 30 MINUTE FOR UPDATE',[self::hash($token),$u['id']])->fetchColumn();
+            if(!$active||!$row||!password_verify($current,$row['password_hash']??self::DUMMY)) throw new DomainError(401,'Contraseña incorrecta o sesión vencida.');
+            if(strtolower($row['email'])===$newEmail) throw new DomainError(400,'El correo debe ser diferente.');
+            if($this->run('SELECT id FROM users WHERE email=?',[$newEmail])->fetchColumn()) throw new DomainError(409,'No se puede utilizar ese correo.');
+            $oldToken=self::token();$newToken=self::token();
+            $this->run('DELETE FROM auth_email_changes WHERE user_id=?',[$u['id']]);
+            $this->run('INSERT INTO auth_email_changes(user_id,old_email,new_email,old_hash,new_hash,expires_at) VALUES (?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 30 MINUTE)',[$u['id'],$row['email'],$newEmail,self::hash($oldToken),self::hash($newToken)]);
+            return ['old_email'=>$row['email'],'new_email'=>$newEmail,'old_token'=>$oldToken,'new_token'=>$newToken];
+        });
+    }
+
+    public function cancelEmailChange(string $userId,string $oldToken): void
+    {
+        $this->run('DELETE FROM auth_email_changes WHERE user_id=? AND old_hash=?',[$userId,self::hash($oldToken)]);
+    }
+
+    public function confirmEmailChange(string $token,string $ip): bool
+    {
+        $this->limit('email-confirm',$ip,'',30);
+        if(!self::validToken($token)) throw new DomainError(400,'Enlace inválido o vencido.');
+        $hash=self::hash($token);
+        try {
+            return $this->tx(function() use($hash){
+                $id=$this->run('SELECT user_id FROM auth_email_changes WHERE old_hash=? OR new_hash=?',[$hash,$hash])->fetchColumn();
+                if(!$id) throw new DomainError(400,'Enlace inválido o vencido.');
+                $u=$this->run("SELECT email FROM users WHERE id=? AND status='active' FOR UPDATE",[$id])->fetchColumn();
+                $r=$this->run('SELECT * FROM auth_email_changes WHERE user_id=? AND expires_at>UTC_TIMESTAMP(6) FOR UPDATE',[$id])->fetch();
+                if(!$u||!$r||$u!==$r['old_email']) throw new DomainError(400,'Enlace inválido o vencido.');
+                if(hash_equals($r['old_hash'],$hash)&&!(int)$r['old_confirmed']) {
+                    $this->run('UPDATE auth_email_changes SET old_confirmed=TRUE WHERE user_id=?',[$id]);
+                    $done=(bool)$r['new_confirmed'];
+                } elseif(hash_equals($r['new_hash'],$hash)&&!(int)$r['new_confirmed']) {
+                    $this->run('UPDATE auth_email_changes SET new_confirmed=TRUE WHERE user_id=?',[$id]);
+                    $done=(bool)$r['old_confirmed'];
+                } else throw new DomainError(400,'Enlace inválido, vencido o ya utilizado.');
+                if(!$done)return false;
+                $this->run('UPDATE users SET email=? WHERE id=?',[$r['new_email'],$id]);
+                $this->run('DELETE FROM auth_sessions WHERE user_id=?',[$id]);
+                $this->run('DELETE FROM auth_tokens WHERE user_id=?',[$id]);
+                $this->run('DELETE FROM auth_email_changes WHERE user_id=?',[$id]);
+                return true;
+            });
+        } catch(\PDOException $e) {
+            if($e->getCode()==='23000') throw new DomainError(409,'No se puede utilizar ese correo.');
+            throw $e;
+        }
     }
 }

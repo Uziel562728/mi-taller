@@ -34,6 +34,9 @@ final class Database
     {
         $file = getenv('MITALLER_CONFIG_FILE');
         $root = realpath($_SERVER['DOCUMENT_ROOT'] ?? '');
+        if ((!is_string($file) || $file === '') && $root !== false) {
+            $file = dirname($root).'/mitaller-private/config.php';
+        }
         $path = is_string($file) && $file !== '' ? realpath($file) : false;
         if ($path === false || $root === false || $path === $root || str_starts_with($path, rtrim($root, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
             throw new RuntimeException('Private configuration required outside document root');

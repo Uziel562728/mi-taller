@@ -18,7 +18,7 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
   }
 
   let expectedUserId = null
-  const publicRoutes = new Set(['auth/login','auth/register','auth/reset','auth/finish'])
+  const publicRoutes = new Set(['auth/login','auth/register','auth/reset','auth/finish','auth/email/confirm'])
   async function request(route, data) {
     if (expectedUserId && data?.expected_user_id && data.expected_user_id !== expectedUserId) {
       throw new PhpApiError(403, 'La cuenta activa cambió.')
@@ -61,6 +61,8 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
     resetPassword: email => request('auth/reset', { email }),
     finishPassword: (token, password) => request('auth/finish', { token, password }),
     changePassword: (current_password, password) => request('auth/password', { current_password, password }),
+    requestEmailChange: (new_email,current_password) => request('auth/email/request',{new_email,current_password}),
+    confirmEmailChange: token => request('auth/email/confirm',{token}),
     updateProfile: ({display_name,phone=null}) => request('profile/update',{display_name,phone}),
     createWorkshop: (name, data = {}) => request('workshop/create',{...data,name}),
     members: workshop_id => request('admin/members',{workshop_id}),
@@ -123,4 +125,12 @@ export function capturePhpPasswordLink(win = globalThis.window) {
   const tokens = params.getAll('reset_token')
   win.history.replaceState(win.history.state, '', win.location.pathname + win.location.search + '#update-password')
   return tokens.length === 1 && /^[a-f0-9]{64}$/.test(tokens[0]) ? tokens[0] : null
+}
+
+export function capturePhpEmailLink(win = globalThis.window) {
+  const hash=win?.location?.hash || ''
+  if(!hash.startsWith('#confirm-email&')) return null
+  const tokens=new URLSearchParams(hash.slice('#confirm-email&'.length)).getAll('email_token')
+  win.history.replaceState(win.history.state,'',win.location.pathname+win.location.search+'#confirm-email')
+  return tokens.length===1 && /^[a-f0-9]{64}$/.test(tokens[0]) ? tokens[0] : null
 }

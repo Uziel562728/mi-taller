@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createPhpApi, capturePhpPasswordLink, PhpApiError } from '../../Crash_Solution_Publicacion/src/lib/php-api.js'
+import { createPhpApi, capturePhpPasswordLink, capturePhpEmailLink, PhpApiError } from '../../Crash_Solution_Publicacion/src/lib/php-api.js'
 
 const origin = 'https://mitaller.example.invalid'
 test('same origin HTTPS only', () => {
@@ -38,4 +38,25 @@ test('job identity fields cannot be overridden by data', async () => {
     return {ok:true,json:async()=>({ok:true,revision:3})}
   }})
   assert.equal((await api.saveJob('expected','job',2,{workshop_id:'other',id:'other',revision:0,payload:{},status:'Borrador'})).revision,3)
+})
+test('email confirmation removes fragments and rejects duplicate tokens',()=>{
+  const token='b'.repeat(64)
+  const win={location:{hash:'#confirm-email&email_token='+token,pathname:'/',search:''},history:{state:null,replaceState:(_s,_t,url)=>assert.equal(url,'/#confirm-email')}}
+  assert.equal(capturePhpEmailLink(win),token)
+  win.location.hash+='&email_token='+token
+  assert.equal(capturePhpEmailLink(win),null)
+})
+test('email request is bound to account; confirmation is explicit public POST',async()=>{
+  const calls=[]
+  const api=createPhpApi({endpoint:'/api',origin,fetchImpl:async(url,options)=>{
+    calls.push([new URL(url).searchParams.get('route'),options.method,JSON.parse(options.body)])
+    return {ok:true,json:async()=>({ok:true})}
+  }})
+  api.bindUser('account')
+  await api.requestEmailChange('new@example.invalid','test-password')
+  await api.confirmEmailChange('b'.repeat(64))
+  assert.deepEqual(calls,[
+    ['auth/email/request','POST',{new_email:'new@example.invalid',current_password:'test-password',expected_user_id:'account'}],
+    ['auth/email/confirm','POST',{token:'b'.repeat(64)}]
+  ])
 })
