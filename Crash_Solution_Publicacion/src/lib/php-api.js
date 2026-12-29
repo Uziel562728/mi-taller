@@ -53,6 +53,19 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
     resetPassword: email => request('auth/reset', { email }),
     finishPassword: (token, password) => request('auth/finish', { token, password }),
     changePassword: (current_password, password) => request('auth/password', { current_password, password }),
+    updateProfile: ({display_name,phone=null}) => request('profile/update',{display_name,phone}),
+    workshop: workshop_id => request('workshop/read',{workshop_id}),
+    updateWorkshop: (workshop_id,data) => request('workshop/update',{...data,workshop_id}),
+    listStock: (workshop_id,{limit=100,offset=0}={}) => request('stock/list',{workshop_id,limit,offset}),
+    saveStock: (workshop_id,id,data,compatibilities=[],create=false) => {
+      const values={...data}
+      for(const key of ['purchase_price','sale_price','minimum_quantity','initial_quantity']){
+        if(values[key]!=null) values[key]=String(values[key])
+      }
+      return request('stock/save',{...values,workshop_id,id,compatibilities,create})
+    },
+    archiveStock: (workshop_id,id,archive=true) => request('stock/archive',{workshop_id,id,archive}),
+    listMovements: (workshop_id,stock_item_id=null,limit=60) => request('stock/movements',{workshop_id,stock_item_id,limit}),
     listJobs: (workshop_id, { limit = 50, offset = 0 } = {}) => request('jobs/list', { workshop_id, limit, offset }),
     saveJob: (workshop_id, id, revision, data) => request('jobs/save', {
       local_id: data.local_id ?? null, job_number: data.job_number ?? null,

@@ -45,7 +45,7 @@ function mailLink(array $config,string $email,string $token): void {
 }
 $route=$_GET['route']??''; $method=$_SERVER['REQUEST_METHOD']??'';
 if (!is_string($route)) respond(['error'=>'Ruta inválida'],400);
-$routes=['health'=>'GET','auth/session'=>'GET','auth/login'=>'POST','auth/logout'=>'POST','auth/register'=>'POST','auth/reset'=>'POST','auth/finish'=>'POST','auth/password'=>'POST','jobs/list'=>'POST','jobs/save'=>'POST','jobs/delete'=>'POST','stock/movement'=>'POST'];
+$routes=['health'=>'GET','auth/session'=>'GET','auth/login'=>'POST','auth/logout'=>'POST','auth/register'=>'POST','auth/reset'=>'POST','auth/finish'=>'POST','auth/password'=>'POST','profile/update'=>'POST','workshop/read'=>'POST','workshop/update'=>'POST','jobs/list'=>'POST','jobs/save'=>'POST','jobs/delete'=>'POST','stock/movement'=>'POST','stock/list'=>'POST','stock/save'=>'POST','stock/archive'=>'POST','stock/movements'=>'POST'];
 if (!isset($routes[$route])) respond(['error'=>'Ruta inexistente'],404);
 if ($method!==$routes[$route]) {header('Allow: '.$routes[$route]);respond(['error'=>'Método no permitido'],405);}
 try {
@@ -83,8 +83,23 @@ try {
         $auth->changePassword($token,field($data,'current_password'),field($data,'password'),$ip);
         cookie('');respond(['ok'=>true]);
     }
+    if ($route==='profile/update') respond(['ok'=>true,'profile'=>$auth->updateProfile($user['id'],field($data,'display_name'),isset($data['phone'])?field($data,'phone'):null)]);
     $domain=new Domain($db,$user['id']); $workshop=field($data,'workshop_id');
     switch ($route) {
+        case 'workshop/read':
+            respond(['ok'=>true,'workshop'=>$domain->workshop($workshop)]);
+        case 'workshop/update':
+            respond(['ok'=>true,'workshop'=>$domain->updateWorkshop($workshop,$data)]);
+        case 'stock/list':
+            respond(['ok'=>true,'items'=>$domain->listStock($workshop,is_int($data['limit']??null)?$data['limit']:100,is_int($data['offset']??null)?$data['offset']:0)]);
+        case 'stock/save':
+            if(!is_array($data['compatibilities']??null)||!is_bool($data['create']??null)) throw new DomainError(400,'Datos inválidos');
+            respond(['ok'=>true,'item'=>$domain->saveStock($workshop,field($data,'id'),$data,$data['compatibilities'],$data['create'])]);
+        case 'stock/archive':
+            if(!is_bool($data['archive']??null)) throw new DomainError(400,'Estado inválido');
+            $domain->archiveStock($workshop,field($data,'id'),$data['archive']);respond(['ok'=>true]);
+        case 'stock/movements':
+            respond(['ok'=>true,'movements'=>$domain->listMovements($workshop,isset($data['stock_item_id'])?field($data,'stock_item_id'):null,is_int($data['limit']??null)?$data['limit']:60)]);
         case 'jobs/list':
             respond(['ok'=>true,'jobs'=>$domain->listJobs($workshop,is_int($data['limit']??null)?$data['limit']:50,is_int($data['offset']??null)?$data['offset']:0)]);
         case 'jobs/save':

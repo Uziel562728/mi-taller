@@ -98,6 +98,17 @@ final class Auth
         return array_map(function($r){$role=$r['role'];unset($r['role']);return ['workshop_id'=>$r['id'],'role'=>$role,'workshop'=>$r];},$rows);
     }
 
+    public function updateProfile(string $userId,string $name,?string $phone): array
+    {
+        $name=trim($name);$phone=$phone===null?null:trim($phone);
+        if(strlen($name)<2||strlen($name)>200||($phone!==null&&$phone!==''&&(!preg_match('/^[+\d\s()-]{6,30}$/D',$phone)||strlen(preg_replace('/\D/','',$phone))<6))) throw new DomainError(400,'Datos de perfil inválidos.');
+        $this->tx(function() use($userId,$name,$phone){
+            if(!$this->run("SELECT id FROM users WHERE id=? AND status='active' FOR UPDATE",[$userId])->fetchColumn()) throw new DomainError(403,'Cuenta inactiva.');
+            $this->run('INSERT INTO user_profiles(user_id,display_name,phone) VALUES (?,?,?) ON DUPLICATE KEY UPDATE display_name=?,phone=?',[$userId,$name,$phone?:null,$name,$phone?:null]);
+        });
+        return $this->profile($userId);
+    }
+
     // No role or membership can be requested by a publicly registering user.
     // Set password only AFTER proving possession of the email, never before.
     public function register(string $email,string $name,?string $phone,string $ip): ?string
