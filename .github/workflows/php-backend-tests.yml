@@ -61,3 +61,40 @@ jobs:
         run: |
           npm run build
           node --input-type=module -e "import fs from 'node:fs'; const html=fs.readFileSync('dist/index.html','utf8'); if(!html.includes(\"const PHP_BACKEND='php'==='php'\")) throw Error('PHP HTML marker missing');"
+  package:
+    needs: [backend, frontend]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Build PHP frontend for FTPS
+        env:
+          VITE_MITALLER_BACKEND: php
+          VITE_MITALLER_PHP_ENDPOINT: /api/index.php
+        run: npm run build
+      - name: Assemble and verify isolated staging package
+        run: |
+          node --test backend/tests/package-staging.test.mjs
+          node backend/package-staging.mjs staging-ftps
+          cd staging-ftps
+          sha256sum -c SHA256SUMS.txt
+          test -f 01-SUBIR-AL-DOCUMENT-ROOT/api/index.php
+          test -f 02-FUERA-DE-LA-WEB/mitaller-private/.htaccess
+          test ! -e 01-SUBIR-AL-DOCUMENT-ROOT/config.php
+          test ! -e 02-FUERA-DE-LA-WEB/mitaller-private/config.php
+      - name: Archive with hidden Apache configuration files
+        run: |
+          cd staging-ftps
+          zip -q -r ../MiTaller-FTPS-pruebas.zip .
+          cd ..
+          unzip -tq MiTaller-FTPS-pruebas.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiTaller-FTPS-pruebas
+          path: MiTaller-FTPS-pruebas.zip
+          if-no-files-found: error
+          retention-days: 14
