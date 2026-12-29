@@ -1,4 +1,4 @@
-# Fase 5 — base PHP 8.3 / MySQL
+# Fases 5–6 — base PHP 8.3 / MySQL y autenticación
 
 Implementación inicial y aislada de la aplicación productiva. No cambia el frontend ni Supabase. No es todavía una aplicación lista para producción.
 
@@ -6,7 +6,15 @@ Implementación inicial y aislada de la aplicación productiva. No cambia el fro
 
 `database/001_initial.sql` reproduce las siete tablas de negocio inspeccionadas en Supabase (27–29/12/2026), conserva UUID, relaciones, nulabilidad, revisiones, estados y precisión decimal. Agrega `users` y `storage_manifest` para la siguiente etapa. Los valores por defecto de texto/JSON deben suministrarse desde PHP/importador; no se copian contraseñas ni sesiones. Los usuarios importados quedarán `pending_reset` hasta activar una nueva credencial. Se requiere MySQL con InnoDB, JSON y CHECK aplicados (MySQL >= 8.0.16; si es MariaDB, validar compatibilidad antes de importar). El límite de `local_id` es 255 caracteres (los existentes medían hasta 7); comprobar la exportación antes de cargarla.
 
-`src/Domain.php` contiene servicios internos con autorización por taller, revisión optimista de presupuestos, borrado restringido a administradores/propietarios y movimientos de stock transaccionales e idempotentes. Aún no están publicados como endpoints: la identidad deberá provenir de sesiones verificadas en fase 6. Todavía faltan CRUD restantes, administración de roles, archivos, correo, adaptación del frontend y sincronización offline.
+`src/Domain.php` contiene servicios con autorización por taller, revisión optimista de presupuestos, borrado restringido a administradores/propietarios y movimientos de stock transaccionales e idempotentes. La API ahora obtiene la identidad exclusivamente de sesiones verificadas. Todavía faltan CRUD restantes, administración de roles, archivos, adaptación del frontend y sincronización offline.
+
+## Autenticación
+
+Aplicar `002_auth.sql` después de `001_initial.sql`. Las contraseñas usan bcrypt, las sesiones y enlaces aleatorios de 256 bits se guardan solamente como hashes SHA-256. La cookie de sesión exige HTTPS, HttpOnly y SameSite=Strict; las operaciones POST requieren el Origin exacto de la aplicación y JSON. No se habilita CORS. Sesiones de hasta 12 horas y 30 minutos de inactividad; cambiar o recuperar contraseña revoca todas las sesiones de la cuenta. Registro público sin permisos ni taller, activación mediante correo; las cuentas migradas usan recuperación de contraseña. No hay roles autoasignados.
+
+Rutas: `auth/login`, `auth/logout`, `auth/register`, `auth/reset`, `auth/finish`, `auth/password` (POST JSON) y `auth/session` (GET). Se invocan mediante `index.php?route=...`. El token de recuperación se transmite en fragmento de URL, no como parámetro de consulta; la interfaz futura debe retirarlo inmediatamente de la barra y enviarlo en el cuerpo JSON junto a la nueva contraseña. El registro solicita email, display_name y phone opcional; la contraseña se establece al verificar el enlace. No se implementan todavía cambio de email, invitaciones administrativas ni administración de miembros.
+
+Configurar `app_origin`, `app_url` y `mail_from` en el archivo privado. El envío usa PHP mail() (sendmail del hosting); deben verificarse la configuración y la entrega real de mensajes con cuentas de prueba. Programar limpieza periódica de filas vencidas de auth_sessions, auth_tokens y auth_throttle mediante el proveedor antes de publicar. No se enviaron correos reales.
 
 ## Prueba sin SSH
 
@@ -14,8 +22,8 @@ Implementación inicial y aislada de la aplicación productiva. No cambia el fro
 2. Copiar `config.example.php` a ese directorio privado y configurar `MITALLER_CONFIG_FILE` con su ruta absoluta mediante el proveedor. El código rechaza una ruta dentro del document root. Verificar los permisos del archivo y no exponerlo por otros subdominios.
 3. Usar entorno de prueba separado, subiendo únicamente `public/` como document root de API y `src/` fuera de la raíz pública, en la estructura `backend/src` y `backend/public`. No subir el ZIP de respaldo, SQL, README, pruebas ni ejemplo de configuración a la web pública. `.htaccess` aporta protección adicional, no sustituye aislamiento físico. No sobrescribir archivos existentes.
 4. Probar `GET /index.php?route=health` en el directorio de API de prueba. Devuelve exclusivamente `{"ok":true}` o `503` sin detalles de conexión. No realiza escrituras. Retirar o restringir este endpoint después de verificarlo.
-5. Importar `database/001_initial.sql` exclusivamente en una base vacía de prueba mediante herramientas autorizadas del hosting; no usar la base compartida ni un instalador SQL público. El cliente puede ejecutar la importación o habilitar una base de pruebas. El script no contiene DROP, reemplazos ni datos reales; no es idempotente y no debe repetirse sobre una base parcialmente inicializada.
+5. Importar `database/001_initial.sql` y luego `database/002_auth.sql` exclusivamente en una base vacía de prueba mediante herramientas autorizadas del hosting; no usar la base compartida ni un instalador SQL público. El cliente puede ejecutar la importación o habilitar una base de pruebas. Los scripts no contienen DROP, reemplazos ni datos reales; no son idempotentes y no deben repetirse sobre una base parcialmente inicializada.
 
 ## Verificación
 
-`tests/integration.php` requiere base desechable `mitaller_test` vacía y variables `MITALLER_TEST_DB` / `MITALLER_TEST_PASSWORD`. No ejecutarlo en producción. Verifica aislamiento, roles, revisiones, stock y repetición de movimientos. Pendientes de ejecución real en PHP 8.3/MySQL y cPanel. No desplegar todavía.
+`tests/integration.php` requiere base desechable `mitaller_test` vacía y variables `MITALLER_TEST_DB` / `MITALLER_TEST_PASSWORD`. No ejecutarlo en producción. Verifica aislamiento, roles, revisiones, stock, repetición de movimientos y autenticación. La fase 5 superó las pruebas en GitHub Actions (PHP 8.3/MySQL 8.4). Las pruebas ampliadas y la validación del hosting deben revisarse antes de desplegar.

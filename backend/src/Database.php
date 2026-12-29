@@ -30,7 +30,7 @@ final class Database
         return $pdo;
     }
 
-    public static function fromPrivateConfig(): PDO
+    public static function privateConfig(): array
     {
         $file = getenv('MITALLER_CONFIG_FILE');
         $root = realpath($_SERVER['DOCUMENT_ROOT'] ?? '');
@@ -42,6 +42,11 @@ final class Database
         if (!is_array($config)) {
             throw new RuntimeException('Invalid configuration');
         }
-        return self::connect($config);
+        return $config;
+    }
+
+    public static function fromPrivateConfig(): PDO
+    {
+        return self::connect(self::privateConfig());
     }
 }

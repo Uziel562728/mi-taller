@@ -4,9 +4,11 @@ declare(strict_types=1);
 use MiTaller\Database;
 use MiTaller\Domain;
 use MiTaller\DomainError;
+use MiTaller\Auth;
 
 require __DIR__ . '/../src/Database.php';
 require __DIR__ . '/../src/Domain.php';
+require __DIR__ . '/../src/Auth.php';
 
 function check(bool $condition, string $message): void { if (!$condition) throw new RuntimeException($message); }
 function fails(int $status, callable $fn): void {
@@ -18,9 +20,11 @@ function fails(int $status, callable $fn): void {
 $name = getenv('MITALLER_TEST_DB');
 check($name === 'mitaller_test', 'Dedicated test database required');
 $db = Database::connect(['db_host'=>'127.0.0.1','db_port'=>3306,'db_name'=>$name,'db_user'=>'root','db_password'=>getenv('MITALLER_TEST_PASSWORD')]);
-$schema = file_get_contents(__DIR__ . '/../database/001_initial.sql');
-foreach (explode(';', preg_replace('/^--.*$/m', '', $schema)) as $statement) {
-    if (trim($statement) !== '') $db->exec($statement);
+foreach (['001_initial.sql','002_auth.sql'] as $file) {
+    $schema = file_get_contents(__DIR__ . '/../database/'.$file);
+    foreach (explode(';', preg_replace('/^--.*$/m', '', $schema)) as $statement) {
+        if (trim($statement) !== '') $db->exec($statement);
+    }
 }
 $owner=Domain::uuid(); $staff=Domain::uuid(); $other=Domain::uuid(); $w=Domain::uuid(); $w2=Domain::uuid(); $job=Domain::uuid(); $item=Domain::uuid();
 $q=$db->prepare("INSERT INTO users(id,email,status) VALUES (?,?,'active')");
@@ -49,4 +53,33 @@ check((int)$db->query('SELECT COUNT(*) FROM stock_movements')->fetchColumn()===1
 $a->deleteJob($w,$job,2); check(count($a->listJobs($w))===0,'Owner delete');
 $db->prepare("UPDATE users SET status='disabled' WHERE id=?")->execute([$staff]);
 fails(403,fn()=>$s->listJobs($w));
+$auth=new Auth($db);
+$pass='TestOnly-1234'; $next='OtherTest-5678';
+$db->prepare('UPDATE users SET password_hash=? WHERE id=?')->execute([Auth::password($pass),$owner]);
+fails(401,fn()=>$auth->login('test0@example.invalid','wrong','192.0.2.1'));
+$session=$auth->login('test0@example.invalid',$pass,'192.0.2.1');
+check($auth->user($session['token'])['id']===$owner,'Verified session identity');
+check(count($auth->workshops($owner))===1 && $auth->workshops($owner)[0]['role']==='owner','Membership lookup');
+check($db->query('SELECT token_hash FROM auth_sessions')->fetchColumn()!==$session['token'],'No raw session tokens');
+$auth->logout($session['token']);fails(401,fn()=>$auth->user($session['token']));
+$session=$auth->login('test0@example.invalid',$pass,'192.0.2.1');
+$reset=$auth->resetRequest('test0@example.invalid','192.0.2.1');
+check($reset!==null && $auth->resetRequest('missing@example.invalid','192.0.2.1')===null,'Account recovery');
+$auth->finishPassword($reset,$next,'192.0.2.1');
+fails(400,fn()=>$auth->finishPassword($reset,$pass,'192.0.2.1'));
+fails(401,fn()=>$auth->user($session['token']));
+fails(401,fn()=>$auth->login('test0@example.invalid',$pass,'192.0.2.1'));
+$session=$auth->login('test0@example.invalid',$next,'192.0.2.1');
+$auth->changePassword($session['token'],$next,$pass,'192.0.2.1');
+fails(401,fn()=>$auth->user($session['token']));
+$pending=$auth->register('new@example.invalid','New User',null,'192.0.2.2');
+check($pending!==null,'Registration awaiting email');
+fails(401,fn()=>$auth->login('new@example.invalid',$pass,'192.0.2.2'));
+$auth->finishPassword($pending,$pass,'192.0.2.2');
+$new=$auth->login('new@example.invalid',$pass,'192.0.2.2');
+check($auth->workshops($new['user']['id'])===[],'Public registration cannot create privileges');
+$db->prepare('UPDATE auth_sessions SET last_seen_at=UTC_TIMESTAMP(6)-INTERVAL 31 MINUTE WHERE user_id=?')->execute([$new['user']['id']]);
+fails(401,fn()=>$auth->user($new['token']));
+for($i=0;$i<3;$i++) $auth->limit('test','192.0.2.3','',3);
+fails(429,fn()=>$auth->limit('test','192.0.2.3','',3));
 echo "Integration checks passed\n";
