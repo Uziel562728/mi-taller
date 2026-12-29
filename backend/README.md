@@ -28,4 +28,12 @@ Configurar `app_origin`, `app_url` y `mail_from` en el archivo privado. El enví
 
 ## Verificación
 
+### Conversión local del respaldo
+
+`migration/prepare_import.py` usa Python 3.10+ sin dependencias ni acceso a red. Está diseñado para el ZIP generado por el exportador local de MiTaller (datos.json, control.json, storage/<id>.bin). No subir el respaldo ni la salida a GitHub o al chat.
+
+`python prepare_import.py RUTA_AL_ZIP` verifica sin escribir. Agregar `--output RUTA_PRIVADA_NUEVA` genera import.sql y private-files/ (logos identificados por SHA-256) en una carpeta nueva. No crea conexiones ni importa automáticamente. Conserva UUID, relaciones y fechas UTC, no copia contraseñas; cuentas con marcas de bloqueo o borrado quedan deshabilitadas. Las restantes deberán configurar contraseña mediante correo. Se verifican checksums, recuentos, referencias y rutas antes de escribir. Si se detecta incompatibilidad, revisar el respaldo localmente, no omitir validaciones.
+
+La salida contiene datos personales y debe permanecer cifrada/restringida. Ejecutar el SQL solo en una base nueva de pruebas que ya tenga 001 y 002. El ejecutor debe detenerse ante el primer error (no usar --force), con una única conexión y transacción; si falla, hacer rollback y verificar recuentos antes de reintentar. El archivo no ejecuta validación de servidor ni sustituye el respaldo original. Los archivos deben cargarse a un directorio privado, nunca a la raíz web. Todavía falta integrar el servicio autenticado de archivos en PHP y probar restauración completa.
+
 `tests/integration.php` requiere base desechable `mitaller_test` vacía y variables `MITALLER_TEST_DB` / `MITALLER_TEST_PASSWORD`. No ejecutarlo en producción. Verifica aislamiento, roles, revisiones, stock, repetición de movimientos y autenticación. La fase 5 superó las pruebas en GitHub Actions (PHP 8.3/MySQL 8.4). Las pruebas ampliadas y la validación del hosting deben revisarse antes de desplegar.

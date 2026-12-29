@@ -34,6 +34,8 @@ jobs:
         run: find backend -name '*.php' -print0 | xargs -0 -n 1 php8.3 -l
       - name: Frontend PHP adapter
         run: node --test backend/tests/php-api.test.mjs
+      - name: Offline import conversion fixtures
+        run: python3 -m unittest discover -s backend/tests -p 'test_prepare_import.py'
       - name: Integration tests on disposable MySQL
         env:
           MITALLER_TEST_DB: mitaller_test
