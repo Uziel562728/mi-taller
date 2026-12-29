@@ -12,4 +12,5 @@ return [
     'app_origin' => 'https://CHANGE_ME.invalid',
     'app_url' => 'https://CHANGE_ME.invalid/',
     'mail_from' => 'CHANGE_ME@example.invalid',
+    'private_storage' => '/PRIVATE_PATH/mitaller-files',
 ];

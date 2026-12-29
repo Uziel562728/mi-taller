@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use MiTaller\{Auth,Database,Domain,DomainError};
+use MiTaller\LogoStore;
 ini_set('display_errors', '0');
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -9,6 +10,7 @@ header('X-Content-Type-Options: nosniff');
 require_once dirname(__DIR__) . '/src/Database.php';
 require_once dirname(__DIR__) . '/src/Domain.php';
 require_once dirname(__DIR__) . '/src/Auth.php';
+require_once dirname(__DIR__) . '/src/LogoStore.php';
 header('Referrer-Policy: no-referrer');
 
 function respond(array $value,int $status=200): never {
@@ -33,7 +35,7 @@ function revision(array $data): int {
 function cookie(string $token): void {
     setcookie(Auth::COOKIE,$token,['expires'=>$token===''?time()-3600:time()+Auth::TTL,'path'=>'/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);
 }
-function mailLink(array $config,string $email,string $token): void {
+function mailLink(array $config,string $email,string $token): bool {
     $url=$config['app_url']??''; $from=$config['mail_from']??'';
     if (!is_string($url)||!is_string($from)||!filter_var($from,FILTER_VALIDATE_EMAIL)||
         !filter_var($url,FILTER_VALIDATE_URL)||!str_starts_with($url,($config['app_origin']??'').'/')||
@@ -42,10 +44,11 @@ function mailLink(array $config,string $email,string $token): void {
         "Usá este enlace para configurar o recuperar tu contraseña. Vence en 30 minutos.\n\n".$url.'#update-password&reset_token='.$token."\n\nSi no lo solicitaste, ignorá este correo.",
         ['From'=>$from,'MIME-Version'=>'1.0','Content-Type'=>'text/plain; charset=UTF-8']);
     if (!$sent) error_log('MiTaller: password mail delivery failed');
+    return $sent;
 }
 $route=$_GET['route']??''; $method=$_SERVER['REQUEST_METHOD']??'';
 if (!is_string($route)) respond(['error'=>'Ruta inválida'],400);
-$routes=['health'=>'GET','auth/session'=>'GET','auth/login'=>'POST','auth/logout'=>'POST','auth/register'=>'POST','auth/reset'=>'POST','auth/finish'=>'POST','auth/password'=>'POST','profile/update'=>'POST','workshop/read'=>'POST','workshop/update'=>'POST','jobs/list'=>'POST','jobs/save'=>'POST','jobs/delete'=>'POST','stock/movement'=>'POST','stock/list'=>'POST','stock/save'=>'POST','stock/archive'=>'POST','stock/movements'=>'POST'];
+$routes=['health'=>'GET','auth/session'=>'GET','auth/login'=>'POST','auth/logout'=>'POST','auth/register'=>'POST','auth/reset'=>'POST','auth/finish'=>'POST','auth/password'=>'POST','profile/update'=>'POST','workshop/create'=>'POST','workshop/read'=>'POST','workshop/update'=>'POST','logo/read'=>'GET','logo/upload'=>'POST','admin/members'=>'POST','admin/role'=>'POST','admin/remove'=>'POST','admin/invite'=>'POST','jobs/list'=>'POST','jobs/save'=>'POST','jobs/delete'=>'POST','stock/movement'=>'POST','stock/list'=>'POST','stock/save'=>'POST','stock/archive'=>'POST','stock/movements'=>'POST'];
 if (!isset($routes[$route])) respond(['error'=>'Ruta inexistente'],404);
 if ($method!==$routes[$route]) {header('Allow: '.$routes[$route]);respond(['error'=>'Método no permitido'],405);}
 try {
@@ -84,8 +87,32 @@ try {
         cookie('');respond(['ok'=>true]);
     }
     if ($route==='profile/update') respond(['ok'=>true,'profile'=>$auth->updateProfile($user['id'],field($data,'display_name'),isset($data['phone'])?field($data,'phone'):null)]);
-    $domain=new Domain($db,$user['id']); $workshop=field($data,'workshop_id');
+    $domain=new Domain($db,$user['id']);
+    if($route==='logo/read'||$route==='logo/upload'){
+        $store=new LogoStore($db,$user['id'],$config['private_storage']??'',$_SERVER['DOCUMENT_ROOT']??'');
+        if($route==='logo/read'){
+            $file=$store->read(field($_GET,'workshop_id'));
+            header('Content-Type: '.$file['type']);header('Content-Length: '.$file['size']);header('Content-Disposition: inline');header("Content-Security-Policy: default-src 'none'; sandbox");
+            readfile($file['path']);exit;
+        }
+        respond(['ok'=>true,'logo_path'=>$store->upload(field($data,'workshop_id'),field($data,'base64'))]);
+    }
+    if($route==='workshop/create') respond(['ok'=>true,'workshop'=>$domain->createWorkshop(field($data,'name'))]);
+    $workshop=field($data,'workshop_id');
     switch ($route) {
+        case 'admin/members':
+            respond(['ok'=>true,'members'=>$domain->members($workshop)]);
+        case 'admin/role':
+            $domain->changeMember($workshop,field($data,'user_id'),field($data,'role'));respond(['ok'=>true]);
+        case 'admin/remove':
+            $domain->changeMember($workshop,field($data,'user_id'),null);respond(['ok'=>true]);
+        case 'admin/invite':
+            $email=Auth::email(field($data,'email'));
+            $auth->limit('invite',$ip,$email,20,3);
+            $invite=$domain->invite($workshop,$email,field($data,'role'));
+            $sent=false;
+            try {$sent=mailLink($config,$email,$invite['token']);} catch(Throwable $e){error_log('MiTaller: invitation mail unavailable');}
+            respond(['ok'=>true,'user_id'=>$invite['user_id'],'mail_accepted'=>$sent,'message'=>$sent?'Invitación procesada.':'Cuenta creada; el correo no pudo enviarse. Usá recuperación de contraseña.']);
         case 'workshop/read':
             respond(['ok'=>true,'workshop'=>$domain->workshop($workshop)]);
         case 'workshop/update':

@@ -218,6 +218,75 @@ final class Domain
         return $this->run("SELECT s.* FROM stock_movements s JOIN workshop_members m ON m.workshop_id=s.workshop_id JOIN users u ON u.id=m.user_id WHERE s.workshop_id=? AND m.user_id=? AND u.status='active'".$filter." ORDER BY s.created_at DESC,s.id LIMIT $limit",$params)->fetchAll();
     }
 
+    public function createWorkshop(string $name): array
+    {
+        $name=self::textValue(['name'=>$name],'name',254,true);
+        return $this->tx(function() use($name){
+            if(!$this->run("SELECT id FROM users WHERE id=? AND status='active' FOR UPDATE",[$this->actorId])->fetchColumn()) throw new DomainError(403,'Cuenta inactiva');
+            $id=self::uuid();
+            $this->run('INSERT INTO workshops(id,name,created_by) VALUES (?,?,?)',[$id,$name,$this->actorId]);
+            $this->run("INSERT INTO workshop_members(workshop_id,user_id,role) VALUES (?,?,'owner')",[$id,$this->actorId]);
+            return $this->workshop($id);
+        });
+    }
+
+    public function members(string $workshopId): array
+    {
+        $this->member($workshopId,true);
+        return $this->run("SELECT m.user_id,m.role,u.email,u.status,p.display_name,p.phone FROM workshop_members m JOIN users u ON u.id=m.user_id LEFT JOIN user_profiles p ON p.user_id=m.user_id JOIN workshop_members caller ON caller.workshop_id=m.workshop_id JOIN users cu ON cu.id=caller.user_id WHERE m.workshop_id=? AND caller.user_id=? AND caller.role IN ('owner','admin') AND cu.status='active' ORDER BY m.role,u.email",[$workshopId,$this->actorId])->fetchAll();
+    }
+
+    // All team mutations serialize on the workshop row, preserving the last owner.
+    private function lockTeam(string $workshopId): string
+    {
+        self::validateUuid($workshopId);
+        if(!$this->run('SELECT id FROM workshops WHERE id=? FOR UPDATE',[$workshopId])->fetchColumn()) throw new DomainError(403,'Sin permisos para este taller');
+        $this->member($workshopId,true,true);
+        return $this->run('SELECT role FROM workshop_members WHERE workshop_id=? AND user_id=?',[$workshopId,$this->actorId])->fetchColumn();
+    }
+
+    private function setRoleLocked(string $workshopId,string $target,?string $role,string $callerRole): void
+    {
+        if($role!==null&&!in_array($role,['owner','admin','staff'],true)) throw new DomainError(400,'Rol inválido');
+        $old=$this->run('SELECT role FROM workshop_members WHERE workshop_id=? AND user_id=? FOR UPDATE',[$workshopId,$target])->fetchColumn();
+        if($callerRole!=='owner'&&($old==='owner'||$role==='owner')) throw new DomainError(403,'Solo el propietario puede cambiar propietarios');
+        if($old==='owner'&&$role!=='owner'){
+            $owners=$this->run("SELECT user_id FROM workshop_members WHERE workshop_id=? AND role='owner' FOR UPDATE",[$workshopId])->fetchAll();
+            if(count($owners)<=1) throw new DomainError(409,'El taller debe conservar al menos un propietario');
+        }
+        if($role===null){$this->run('DELETE FROM workshop_members WHERE workshop_id=? AND user_id=?',[$workshopId,$target]);return;}
+        if(!$this->run("SELECT id FROM users WHERE id=? AND status<>'disabled' FOR UPDATE",[$target])->fetchColumn()) throw new DomainError(404,'Usuario inexistente o inactivo');
+        $this->run('INSERT INTO workshop_members(workshop_id,user_id,role) VALUES (?,?,?) ON DUPLICATE KEY UPDATE role=?',[$workshopId,$target,$role,$role]);
+    }
+
+    public function changeMember(string $workshopId,string $target,?string $role): void
+    {
+        self::validateUuid($target);
+        $this->tx(function() use($workshopId,$target,$role){
+            $caller=$this->lockTeam($workshopId);
+            $this->setRoleLocked($workshopId,$target,$role,$caller);
+        });
+    }
+
+    // Invitation to a new email creates a pending account and membership atomically.
+    // Existing accounts must be associated by explicit ID, not silently reset.
+    public function invite(string $workshopId,string $email,string $role): array
+    {
+        $email=Auth::email($email);
+        return $this->tx(function() use($workshopId,$email,$role){
+            $caller=$this->lockTeam($workshopId);
+            if(!in_array($role,['owner','admin','staff'],true)||($caller!=='owner'&&$role==='owner')) throw new DomainError(403,'Rol no autorizado');
+            if($this->run('SELECT id FROM users WHERE email=? FOR UPDATE',[$email])->fetchColumn()) throw new DomainError(409,'La cuenta ya existe. Vinculala por ID de usuario.');
+            $id=self::uuid();
+            $this->run("INSERT INTO users(id,email,status) VALUES (?,?,'pending_reset')",[$id,$email]);
+            $this->run('INSERT INTO user_profiles(user_id,display_name) VALUES (?,?)',[$id,explode('@',$email)[0]]);
+            $this->setRoleLocked($workshopId,$id,$role,$caller);
+            $token=Auth::token();
+            $this->run("INSERT INTO auth_tokens(token_hash,user_id,purpose,expires_at) VALUES (?,?,'verify',UTC_TIMESTAMP(6)+INTERVAL 30 MINUTE)",[hash('sha256',$token),$id]);
+            return ['user_id'=>$id,'token'=>$token];
+        });
+    }
+
     public function recordStockMovement(string $workshopId, string $itemId, string $movementId, string $delta, string $reason): string
     {
         self::validateUuid($itemId); self::validateUuid($movementId);

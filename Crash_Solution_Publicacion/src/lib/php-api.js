@@ -54,8 +54,20 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
     finishPassword: (token, password) => request('auth/finish', { token, password }),
     changePassword: (current_password, password) => request('auth/password', { current_password, password }),
     updateProfile: ({display_name,phone=null}) => request('profile/update',{display_name,phone}),
+    createWorkshop: name => request('workshop/create',{name}),
+    members: workshop_id => request('admin/members',{workshop_id}),
+    setMemberRole: (workshop_id,user_id,role) => request('admin/role',{workshop_id,user_id,role}),
+    removeMember: (workshop_id,user_id) => request('admin/remove',{workshop_id,user_id}),
+    inviteMember: (workshop_id,email,role) => request('admin/invite',{workshop_id,email,role}),
     workshop: workshop_id => request('workshop/read',{workshop_id}),
     updateWorkshop: (workshop_id,data) => request('workshop/update',{...data,workshop_id}),
+    logoUrl: workshop_id => {
+      const url=new URL(base)
+      url.searchParams.set('route','logo/read')
+      url.searchParams.set('workshop_id',workshop_id)
+      return url.href
+    },
+    uploadLogo: (workshop_id,base64) => request('logo/upload',{workshop_id,base64}),
     listStock: (workshop_id,{limit=100,offset=0}={}) => request('stock/list',{workshop_id,limit,offset}),
     saveStock: (workshop_id,id,data,compatibilities=[],create=false) => {
       const values={...data}

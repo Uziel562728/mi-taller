@@ -5,10 +5,12 @@ use MiTaller\Database;
 use MiTaller\Domain;
 use MiTaller\DomainError;
 use MiTaller\Auth;
+use MiTaller\LogoStore;
 
 require __DIR__ . '/../src/Database.php';
 require __DIR__ . '/../src/Domain.php';
 require __DIR__ . '/../src/Auth.php';
+require __DIR__ . '/../src/LogoStore.php';
 
 function check(bool $condition, string $message): void { if (!$condition) throw new RuntimeException($message); }
 function fails(int $status, callable $fn): void {
@@ -99,4 +101,32 @@ check(count($a->listStock($w))===2 && count($b->listStock($w2))===0,'Scoped stoc
 check($a->updateWorkshop($w,['name'=>'Taller actualizado'])['name']==='Taller actualizado','Workshop update');
 fails(403,fn()=>$b->workshop($w));
 check($auth->updateProfile($owner,'Nombre Prueba','123456')['display_name']==='Nombre Prueba','Profile update');
+fails(409,fn()=>$a->changeMember($w,$owner,'staff'));
+$a->changeMember($w,$other,'admin');
+fails(403,fn()=>$b->changeMember($w,$owner,'staff'));
+fails(403,fn()=>$b->changeMember($w,$other,'owner'));
+$invite=$a->invite($w,'invite@example.invalid','staff');
+check(count($a->members($w))===4,'Invited membership created');
+$auth->finishPassword($invite['token'],$pass,'192.0.2.4');
+$invited=$auth->login('invite@example.invalid',$pass,'192.0.2.4');
+check($auth->workshops($invited['user']['id'])[0]['role']==='staff','Invitation activation');
+$a->changeMember($w,$other,null);
+fails(403,fn()=>$b->members($w));
+$newWorkshop=$a->createWorkshop('Otro taller');
+check($newWorkshop['created_by']===$owner,'New workshop owner');
+$storage=sys_get_temp_dir().'/mitaller-test-'.bin2hex(random_bytes(8));
+mkdir($storage,0700);
+try {
+    $logo=new LogoStore($db,$owner,$storage,__DIR__);
+    $foreign=new LogoStore($db,$other,$storage,__DIR__);
+    $image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5sAAAAASUVORK5CYII=';
+    fails(400,fn()=>$logo->upload($w,base64_encode('<?php echo 1;')));
+    fails(403,fn()=>$foreign->upload($w,$image));
+    $path=$logo->upload($w,$image);
+    check(str_starts_with($path,$w.'/logo-') && $logo->read($w)['type']==='image/png','Private logo stored');
+    fails(404,fn()=>$foreign->read($w));
+} finally {
+    foreach(glob($storage.'/*') as $file) if(is_file($file)) unlink($file);
+    rmdir($storage);
+}
 echo "Integration checks passed\n";
