@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js'
+import { phpServices } from './backend-mode.js'
 
 export function getProfileInitials(name) {
   const words = String(name || '').trim().split(/\s+/).filter(Boolean)
@@ -21,6 +22,7 @@ export function validatePersonalProfile(input = {}) {
 
 export async function updatePersonalProfile(input, client = supabase) {
   const values = validatePersonalProfile(input)
+  if (phpServices && client===supabase) return phpServices.updateProfile(values)
   if (!client) throw new Error('No se pudo conectar. Intentá nuevamente cuando tengas conexión.')
   let result
   try {

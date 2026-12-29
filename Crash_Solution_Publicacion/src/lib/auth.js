@@ -1,5 +1,6 @@
 import { supabase, isSupabaseConfigured } from './supabase.js'
 import { applicationUrl } from './app-url.js'
+import { phpServices } from './backend-mode.js'
 
 // Roles estrictamente admitidos por la restricción de base de datos en public.workshop_members
 export const VALID_WORKSHOP_ROLES = ['owner', 'admin', 'staff']
@@ -55,6 +56,7 @@ export function validatePasswordUpdate(newPassword, confirmPassword) {
 
 export function isSessionExpired(session, nowMs = Date.now()) {
   if (!session || typeof session !== 'object') return true
+  if (session.backend === 'php') return !session.user?.id || !Number.isFinite(Number(session.expires_at)) || Number(session.expires_at)*1000 <= nowMs
   if (!session.access_token || !session.user?.id) return true
   if (session.expires_at) {
     const expiresAtMs = Number(session.expires_at) * 1000
@@ -170,6 +172,7 @@ export function translateAuthError(error) {
 }
 
 export async function ensureUserProfile(user, extra = {}) {
+  if (phpServices) return phpServices.profile()
   if (!supabase || !user?.id) return null
   const displayName =
     extra.displayName ||
@@ -218,6 +221,7 @@ export async function ensureUserProfile(user, extra = {}) {
 }
 
 export async function fetchUserWorkshops(userId) {
+  if (phpServices) return phpServices.workshops()
   if (!supabase || !userId) return []
   const { data, error } = await supabase
     .from('workshop_members')
@@ -235,6 +239,11 @@ export async function fetchUserWorkshops(userId) {
 }
 
 export async function signInWithEmail(email, password) {
+  if (phpServices) {
+    const check=validateEmail(email)
+    if (!check.valid || !password) throw new Error(check.error || 'Ingresá tu contraseña.')
+    return {session:await phpServices.login(check.value,String(password))}
+  }
   if (!isSupabaseConfigured || !supabase) {
     throw new Error('Supabase no está configurado. Verificá las variables VITE_SUPABASE_URL y VITE_SUPABASE_PUBLISHABLE_KEY.')
   }
@@ -256,6 +265,13 @@ export async function signUpWithEmail(
   { email, password, confirmPassword, displayName, phone },
   client = supabase
 ) {
+  if (phpServices && client === supabase) {
+    const check=validateEmail(email)
+    const name=String(displayName||'').trim()
+    if (!check.valid || name.length<2) throw new Error(check.error || 'Ingresá tu nombre y apellido.')
+    await phpServices.register({email:check.value,display_name:name,phone:String(phone||'').trim()||null})
+    return {session:null,requiresEmailConfirmation:true}
+  }
   if (!client) {
     throw new Error('El servicio de autenticación no está configurado.')
   }
@@ -319,12 +335,18 @@ export async function signUpWithEmail(
 }
 
 export async function signOutUser() {
+  if (phpServices) return phpServices.logout()
   if (!supabase) return
   const { error } = await supabase.auth.signOut()
   if (error) throw new Error(translateAuthError(error))
 }
 
 export async function sendPasswordReset(email) {
+  if (phpServices) {
+    const check=validateEmail(email)
+    if (!check.valid) throw new Error(check.error)
+    return phpServices.resetPassword(check.value)
+  }
   if (!isSupabaseConfigured || !supabase) {
     throw new Error('Supabase no está configurado.')
   }
@@ -344,6 +366,12 @@ export async function sendPasswordReset(email) {
 }
 
 export async function updateUserPassword(newPassword, confirmPassword, options = {}) {
+  if (phpServices && !options.client) {
+    const check=validatePasswordUpdate(newPassword,confirmPassword)
+    if (!check.valid) throw new Error(check.error)
+    if (!options.currentPassword) throw new Error('Ingresá tu contraseña actual.')
+    return phpServices.changePassword(options.currentPassword,newPassword)
+  }
   const client = options.client || supabase
   if (!client && !isSupabaseConfigured) {
     throw new Error('Supabase no está configurado.')
@@ -410,6 +438,7 @@ export function validateEmailChange(newEmail, currentEmail = '') {
 }
 
 export async function requestUserEmailChange(newEmail, options = {}) {
+  if (phpServices && !options.client) throw new Error('El cambio de correo todavía no está habilitado en esta versión de prueba.')
   const client = options.client || supabase
   if (!client || (!options.client && !isSupabaseConfigured)) {
     throw new Error('Supabase no está configurado.')

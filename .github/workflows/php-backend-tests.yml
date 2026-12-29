@@ -2,7 +2,7 @@ name: PHP backend migration tests
 on:
   push:
     branches: [feature/migracion-php-mysql]
-    paths: ['backend/**', 'Crash_Solution_Publicacion/src/lib/php-*.js', '.github/workflows/php-backend-tests.yml']
+    paths: ['backend/**', 'Crash_Solution_Publicacion/**', 'vite.config.js', 'tests/**', '.github/workflows/php-backend-tests.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -41,3 +41,23 @@ jobs:
           MITALLER_TEST_DB: mitaller_test
           MITALLER_TEST_PASSWORD: ci-only-local-password
         run: php8.3 backend/tests/integration.php
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Existing frontend regression suite
+        run: npm test
+      - name: Existing Supabase build
+        run: npm run build:pages
+      - name: PHP staging build
+        env:
+          VITE_MITALLER_BACKEND: php
+          VITE_MITALLER_PHP_ENDPOINT: /api/index.php
+        run: |
+          npm run build
+          node --input-type=module -e "import fs from 'node:fs'; const html=fs.readFileSync('dist/index.html','utf8'); if(!html.includes(\"const PHP_BACKEND='php'==='php'\")) throw Error('PHP HTML marker missing');"

@@ -33,11 +33,12 @@ export function createPhpServices(api, { uuid = () => globalThis.crypto.randomUU
     api.bindUser(owner)
     return { backend: 'php', user: data.user, expires_at: expires }
   }
-  async function allPages(fetchPage, key) {
+  async function allPages(fetchPage, key, expected) {
     const result = []
     const seen = new Set()
     const limit = 100
     for (let offset = 0; offset <= 100000; offset += limit) {
+      if (owner!==expected) throw new PhpApiError(403,'La cuenta activa cambió.')
       const page = (await fetchPage({limit, offset}))[key]
       if (!Array.isArray(page) || page.length > limit) throw new Error('Respuesta paginada inválida.')
       for (const item of page) {
@@ -58,6 +59,8 @@ export function createPhpServices(api, { uuid = () => globalThis.crypto.randomUU
     compatibilities: item.compatibilities || []
   })
   return Object.freeze({
+    forget: () => {owner=null;api.bindUser(null)},
+    verify: () => scoped(expected=>snapshot(expected)),
     bootstrap: () => establish(),
     async login(email, password) {
       owner = null
@@ -93,13 +96,13 @@ export function createPhpServices(api, { uuid = () => globalThis.crypto.randomUU
     setRole: (id, user, role) => scoped(() => api.setMemberRole(id, user, role)),
     removeMember: (id, user) => scoped(() => api.removeMember(id, user)),
     invite: (id, email, role) => scoped(() => api.inviteMember(id, email, role)),
-    stock: id => scoped(async () => (await allPages(p => api.listStock(id,p),'items')).map(normalizeStock)),
+    stock: id => scoped(async expected => (await allPages(p => api.listStock(id,p),'items',expected)).map(normalizeStock)),
     saveStock: (workshop, id, data, compatibilities, create = false) =>
       scoped(async () => normalizeStock((await api.saveStock(workshop,id || uuid(),data,compatibilities,create)).item)),
     archiveStock: (workshop, id, archive) => scoped(() => api.archiveStock(workshop,id,archive)),
     movements: (workshop, id, limit) => scoped(async () => (await api.listMovements(workshop,id,limit)).movements),
     movement: (workshop,item,operationId,quantity,reason) =>
       scoped(() => api.recordMovement(workshop,item,operationId,quantity,reason)),
-    jobs: workshop => scoped(() => allPages(p => api.listJobs(workshop,p),'jobs'))
+    jobs: workshop => scoped(expected => allPages(p => api.listJobs(workshop,p),'jobs',expected))
   })
 }

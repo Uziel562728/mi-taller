@@ -1,6 +1,8 @@
 import { isSessionExpired } from './auth.js'
+import { syncPhpJob } from './php-offline-transport.js'
+import { isPhpBackend } from './backend-mode.js'
 
-export const OFFLINE_DB_NAME = 'mitaller_offline_db_v1'
+export const OFFLINE_DB_NAME = isPhpBackend ? 'mitaller_php_offline_db_v1' : 'mitaller_offline_db_v1'
 export const OFFLINE_DB_VERSION = 1
 
 const STORES = {
@@ -42,6 +44,7 @@ export function getOfflineSessionOwner() {
  */
 function canAccessUserScope(targetUserId, activeUserId = activeAuthenticatedUserId) {
   if (!targetUserId) return false
+  if (isPhpBackend && !activeUserId) return false
   // Si se estableció un usuario autenticado activo, solo puede acceder a su propio scope
   if (activeUserId !== null && String(activeUserId).trim() !== String(targetUserId).trim()) {
     return false
@@ -552,8 +555,64 @@ export async function getUnresolvedConflicts(
 const inFlightIdempotencyKeys = new Set()
 const completedIdempotencyKeys = new Set()
 
+// Compare and commit in a single IndexedDB transaction, so an in-flight
+// network response cannot overwrite a newer local change or unlock a logout.
+async function settlePhpOperation(op, outcome) {
+  if (activeAuthenticatedUserId !== op.userId) return false
+  const key=op.operationKey
+  const db=await openOfflineDatabase()
+  const apply=(current,record,put,remove)=>{
+    if (activeAuthenticatedUserId!==op.userId || !current || current.sessionLocked || !record || record.sessionLocked) return false
+    if(current.idempotencyKey!==op.idempotencyKey || record.contentHash!==op.contentHash){
+      // A newer local edit made during the request inherits the revision we
+      // just confirmed, but never inherits its older data or loses its queue.
+      if(outcome.status==='synced' && current.status==='pending' &&
+        current.baseRevision===op.baseRevision && record.contentHash===current.contentHash){
+        const revision=Number(outcome.revision)
+        put(STORES.QUEUE,{...current,baseRevision:revision,payload:{...current.payload,cloudRevision:revision}})
+        put(STORES.JOBS,{...record,baseRevision:revision,job:{...record.job,cloudRevision:revision}})
+      }
+      return false
+    }
+    if (outcome.status==='synced') {
+      const job={...record.job,cloudRevision:Number(outcome.revision),cloudHash:op.contentHash,syncStatus:'synced'}
+      put(STORES.JOBS,{...record,job,baseRevision:Number(outcome.revision),syncStatus:'synced'})
+      remove(STORES.QUEUE,key)
+    } else if (outcome.status==='conflict') {
+      const remote=outcome.remote
+      const remoteJob=remote?{...remote.payload,id:remote.id,cloudRevision:Number(remote.revision)}:null
+      put(STORES.CONFLICTS,{conflictKey:key,userId:op.userId,workshopId:op.workshopId,jobId:op.entityId,
+        localJob:record.job,remoteJob,remoteDeleted:!remote,baseRevision:op.baseRevision,
+        remoteRevision:Number(remote?.revision||0),sessionLocked:false,detectedAt:new Date().toISOString()})
+      put(STORES.QUEUE,{...current,status:'conflict'})
+      put(STORES.JOBS,{...record,job:{...record.job,syncStatus:'conflict'},syncStatus:'conflict'})
+    } else {
+      put(STORES.QUEUE,{...current,attempts:(current.attempts||0)+1,lastError:outcome.message,status:'pending'})
+    }
+    return true
+  }
+  const keyField={[STORES.JOBS]:'scopeKey',[STORES.QUEUE]:'operationKey',[STORES.CONFLICTS]:'conflictKey'}
+  if (!db) return apply(memoryFallbackStores[STORES.QUEUE].get(key),memoryFallbackStores[STORES.JOBS].get(key),
+    (s,r)=>memoryFallbackStores[s].set(r[keyField[s]],r),(s,k)=>memoryFallbackStores[s].delete(k))
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction([STORES.QUEUE,STORES.JOBS,STORES.CONFLICTS],'readwrite')
+    const q=tx.objectStore(STORES.QUEUE).get(key)
+    const j=tx.objectStore(STORES.JOBS).get(key)
+    let done=false
+    const changes=[]
+    j.onsuccess=()=>{
+      done=apply(q.result,j.result,(s,r)=>{tx.objectStore(s).put(r);changes.push(()=>memoryFallbackStores[s].set(r[keyField[s]],r))},
+        (s,k)=>{tx.objectStore(s).delete(k);changes.push(()=>memoryFallbackStores[s].delete(k))})
+    }
+    tx.oncomplete=()=>{changes.forEach(fn=>fn());resolve(done)}
+    tx.onerror=()=>reject(tx.error)
+    tx.onabort=()=>reject(tx.error||new Error('No se pudo guardar la sincronización.'))
+  })
+}
+
 export async function processSyncQueue({
   supabaseClient,
+  phpApi,
   session,
   userId,
   workshopId,
@@ -588,7 +647,7 @@ export async function processSyncQueue({
     }
   }
 
-  if (!supabaseClient || !userId || !workshopId) {
+  if ((!supabaseClient && !phpApi) || !userId || !workshopId) {
     return {
       synced: 0,
       conflicts: 0,
@@ -607,6 +666,7 @@ export async function processSyncQueue({
   const errors = []
 
   for (const op of pendingOps) {
+    if (phpApi && activeAuthenticatedUserId!==userId) break
     if (inFlightIdempotencyKeys.has(op.idempotencyKey)) {
       skipped++
       continue
@@ -616,6 +676,13 @@ export async function processSyncQueue({
 
     try {
       const localJob = op.payload
+      if (phpApi) {
+        const result=await syncPhpJob({api:phpApi,op,userId,workshopId,contentHash:computeJobContentHash})
+        if (!await settlePhpOperation(op,result)) skipped++
+        else if (result.status==='synced') synced++
+        else conflicts++
+        continue
+      }
       // 1. Consultar versión actual en Supabase para detectar conflictos entre dispositivos
       const { data: remoteRow, error: fetchErr } = await supabaseClient
         .from('jobs')
@@ -737,6 +804,11 @@ export async function processSyncQueue({
       synced++
     } catch (err) {
       errors.push(err?.message || 'Error de sincronización')
+      if (phpApi) {
+        await settlePhpOperation(op,{status:'error',message:err?.message||'Error de sincronización'})
+        if (err?.status===401 || err?.status===403) break
+        continue
+      }
       await dbPut(STORES.QUEUE, 'operationKey', {
         ...op,
         attempts: (op.attempts || 0) + 1,
@@ -786,6 +858,10 @@ export async function resolveSyncConflict({
   if (strategy === 'keep_remote') {
     await dbDelete(STORES.QUEUE, operationKey)
     await dbDelete(STORES.CONFLICTS, conflictKey)
+    if (conflict.remoteDeleted) {
+      await dbDelete(STORES.JOBS,operationKey)
+      return {resolvedJob:null,createdCopy:null}
+    }
     await saveOfflineJob({
       userId,
       workshopId,
@@ -820,7 +896,8 @@ export async function resolveSyncConflict({
   if (strategy === 'keep_both') {
     await dbDelete(STORES.QUEUE, operationKey)
     await dbDelete(STORES.CONFLICTS, conflictKey)
-    await saveOfflineJob({
+    if (conflict.remoteDeleted) await dbDelete(STORES.JOBS,operationKey)
+    else await saveOfflineJob({
       userId,
       workshopId,
       job: { ...conflict.remoteJob, syncStatus: 'synced' },

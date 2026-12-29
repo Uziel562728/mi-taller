@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js'
+import { phpServices } from './backend-mode.js'
 import { privateReadCache } from './scoped-cache.js'
 import { fetchAllPages } from './paged-query.js'
 
@@ -334,6 +335,7 @@ export async function fetchWorkshopStock(workshopId, { force = false } = {}) {
 }
 
 async function fetchStockUncached(workshopId) {
+  if (phpServices) return workshopId ? phpServices.stock(workshopId) : []
   if (!supabase || !workshopId) return []
 
   const items = await fetchAllPages(() =>
@@ -378,14 +380,19 @@ async function fetchStockUncached(workshopId) {
   }))
 }
 
-export async function recordStockMovement({ itemId, currentQuantity = 0, quantityChange, reason }) {
+export async function recordStockMovement({ workshopId, operationId, itemId, currentQuantity = 0, quantityChange, reason }) {
   privateReadCache.invalidate('stock:')
   privateReadCache.invalidate('movements:')
-  if (!supabase) throw new Error('Supabase no está disponible.')
+  if (!supabase && !phpServices) throw new Error('El servidor no está disponible.')
   const check = validateStockMovementInput({ itemId, currentQuantity, quantityChange, reason })
   if (!check.valid) throw new Error(check.error)
 
   try {
+    if (phpServices) {
+      if (!workshopId || !operationId) throw new Error('Faltan datos del movimiento.')
+      await phpServices.movement(workshopId,itemId,operationId,check.delta,check.reason)
+      return null
+    }
     // DEV-22: Para modificar cantidades se utiliza EXCLUSIVAMENTE la función RPC record_stock_movement
     const { data, error } = await supabase.rpc('record_stock_movement', {
       p_item_id: itemId,
@@ -404,7 +411,7 @@ export async function recordStockMovement({ itemId, currentQuantity = 0, quantit
 export async function createStockItem(workshopId, input, compatibilities = []) {
   privateReadCache.invalidate('stock:')
   privateReadCache.invalidate('movements:')
-  if (!supabase || !workshopId) throw new Error('Seleccioná un taller activo para registrar productos en el stock.')
+  if ((!supabase && !phpServices) || !workshopId) throw new Error('Seleccioná un taller activo para registrar productos en el stock.')
 
   const itemCheck = validateStockItemInput(input)
   if (!itemCheck.valid) throw new Error(itemCheck.error)
@@ -413,6 +420,7 @@ export async function createStockItem(workshopId, input, compatibilities = []) {
   if (!compatCheck.valid) throw new Error(compatCheck.error)
 
   try {
+    if (phpServices) return await phpServices.saveStock(workshopId,null,{...itemCheck.values,initial_quantity:itemCheck.initialQuantity},compatCheck.entries,true)
     // Se inserta con quantity: 0 y si hay cantidad inicial > 0 se registra mediante record_stock_movement
     const { data: created, error: insertErr } = await supabase
       .from('stock_items')
@@ -464,7 +472,7 @@ export async function createStockItem(workshopId, input, compatibilities = []) {
 
 export async function updateStockItem(workshopId, itemId, input, compatibilities = []) {
   privateReadCache.invalidate('stock:')
-  if (!supabase || !workshopId || !itemId) {
+  if ((!supabase && !phpServices) || !workshopId || !itemId) {
     throw new Error('Faltan datos del taller o producto para guardar los cambios.')
   }
 
@@ -475,6 +483,7 @@ export async function updateStockItem(workshopId, itemId, input, compatibilities
   if (!compatCheck.valid) throw new Error(compatCheck.error)
 
   try {
+    if (phpServices) return await phpServices.saveStock(workshopId,itemId,itemCheck.values,compatCheck.entries)
     // Nunca actualiza quantity directamente; la cantidad solo se modifica vía record_stock_movement
     const { data: updated, error: updateErr } = await supabase
       .from('stock_items')
@@ -518,11 +527,15 @@ export async function updateStockItem(workshopId, itemId, input, compatibilities
 
 export async function archiveStockItem(workshopId, itemId, archive = true) {
   privateReadCache.invalidate('stock:')
-  if (!supabase || !workshopId || !itemId) {
+  if ((!supabase && !phpServices) || !workshopId || !itemId) {
     throw new Error('Seleccioná un producto válido.')
   }
 
   try {
+    if (phpServices) {
+      await phpServices.archiveStock(workshopId,itemId,archive)
+      return {id:itemId,archived_at:archive ? new Date().toISOString() : null}
+    }
     const { data, error } = await supabase
       .from('stock_items')
       .update({
@@ -549,6 +562,7 @@ export async function fetchStockMovements(workshopId, itemId = null, limit = 60,
 }
 
 async function fetchMovementsUncached(workshopId, itemId, limit) {
+  if (phpServices) return workshopId ? phpServices.movements(workshopId,itemId,limit) : []
   if (!supabase || !workshopId) return []
 
   let query = supabase

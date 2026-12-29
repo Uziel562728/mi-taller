@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js'
+import { phpServices } from './backend-mode.js'
 import { validateEmail } from './auth.js'
 import { privateReadCache } from './scoped-cache.js'
 
@@ -201,6 +202,7 @@ async function blobToDataUrl(blob) {
 }
 
 async function resolveLogoUncached(logoPath) {
+  if (phpServices) return blobToDataUrl(await phpServices.logo(logoPath.split('/')[0],logoPath))
   if (!supabase || !logoPath) return ''
   try {
     const { data: blob, error: dlErr } = await supabase.storage.from(LOGO_BUCKET).download(logoPath)
@@ -240,6 +242,11 @@ export async function fetchWorkshopProfile(workshopId) {
 }
 
 async function fetchProfileUncached(workshopId) {
+  if (phpServices) {
+    if (!workshopId) return null
+    const data=await phpServices.workshop(workshopId)
+    return {...data,logo_url:await resolveWorkshopLogoUrl(data.logo_path)}
+  }
   if (!supabase || !workshopId) return null
   const { data, error } = await supabase
     .from('workshops')
@@ -259,7 +266,7 @@ async function fetchProfileUncached(workshopId) {
 
 export async function updateWorkshopProfile(workshopId, input) {
   const cacheToken = privateReadCache.token()
-  if (!supabase || !workshopId) {
+  if ((!supabase && !phpServices) || !workshopId) {
     throw new Error('Seleccioná un taller activo para guardar su perfil.')
   }
   const check = validateWorkshopProfileForm(input)
@@ -273,6 +280,10 @@ export async function updateWorkshopProfile(workshopId, input) {
   }
 
   privateReadCache.invalidate(`workshop-profile:${workshopId}`)
+  if (phpServices) {
+    const data=await phpServices.updateWorkshop(workshopId,check.values)
+    return rememberWorkshopProfile({...data,logo_url:await resolveWorkshopLogoUrl(data.logo_path)},cacheToken)
+  }
   const { data, error } = await supabase
     .from('workshops')
     .update(payload)
@@ -287,7 +298,7 @@ export async function updateWorkshopProfile(workshopId, input) {
 
 export async function uploadWorkshopLogo(workshopId, file) {
   const cacheToken = privateReadCache.token()
-  if (!supabase || !workshopId) {
+  if ((!supabase && !phpServices) || !workshopId) {
     throw new Error('Seleccioná un taller activo antes de subir el logo.')
   }
   const check = validateLogoFile(file)
@@ -295,6 +306,15 @@ export async function uploadWorkshopLogo(workshopId, file) {
     throw new Error(check.error)
   }
 
+  if (phpServices) {
+    const encoded=await blobToDataUrl(file)
+    const path=await phpServices.uploadLogo(workshopId,encoded.split(',')[1])
+    privateReadCache.invalidate(`workshop-profile:${workshopId}`)
+    const updated=await phpServices.workshop(workshopId)
+    if (updated.logo_path!==path) throw new Error('El logo cambió durante la carga.')
+    const logo_url=await resolveWorkshopLogoUrl(path)
+    return rememberWorkshopProfile({...updated,logo_url},cacheToken)
+  }
   const bucket = supabase.storage.from(LOGO_BUCKET)
   const { data: previous, error: readErr } = await supabase.from('workshops')
     .select('logo_path').eq('id', workshopId).single()

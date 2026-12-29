@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { resolve, join } from 'node:path'
@@ -82,7 +82,15 @@ function copyStaticPwaAssets() {
   }
 }
 
-export default defineConfig({
+function backendMarker(mode) {
+  const env=loadEnv(mode,import.meta.dirname,'VITE_')
+  const backend=process.env.VITE_MITALLER_BACKEND || env.VITE_MITALLER_BACKEND || 'supabase'
+  if (!['supabase','php'].includes(backend)) throw new Error('Invalid MiTaller backend')
+  if (backend==='php' && !(process.env.VITE_MITALLER_PHP_ENDPOINT || env.VITE_MITALLER_PHP_ENDPOINT)) throw new Error('Missing PHP endpoint')
+  return {name:'mitaller-backend-marker',transformIndexHtml:{order:'pre',handler:html=>html.replace('__MITALLER_BACKEND_MARKER__',backend)}}
+}
+
+export default defineConfig(({mode})=>({
   root: appRoot,
   server: {
     host: 'localhost',
@@ -96,10 +104,11 @@ export default defineConfig({
     outDir: '../dist',
     emptyOutDir: true
   },
-  plugins: [retireDevelopmentWorker(), copyStaticPwaAssets()],
+  plugins: [backendMarker(mode), retireDevelopmentWorker(), copyStaticPwaAssets()],
   test: {
     root: '.',
     environment: 'jsdom',
     include: ['tests/**/*.test.js']
   }
-})
+}))
+

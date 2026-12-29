@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js'
+import { phpServices } from './backend-mode.js'
 import { VALID_WORKSHOP_ROLES, canAccessAdminPanel, preventSelfPrivilegeEscalation } from './auth.js'
 import { invokeAdministrativeAction, sendWorkshopInvitation, buildInvitationRedirect } from './admin-service.js'
 
@@ -86,6 +87,7 @@ export function validateMemberRemoval({
 }
 
 export async function fetchAdminWorkshopMembers(workshopId) {
+  if (phpServices) return workshopId ? phpServices.members(workshopId) : []
   if (!supabase || !workshopId) return []
 
   const { data: members, error: memErr } = await supabase
@@ -117,7 +119,8 @@ export async function fetchAdminWorkshopMembers(workshopId) {
   })
 }
 
-export async function fetchKnownUserProfiles() {
+export async function fetchKnownUserProfiles(workshopId) {
+  if (phpServices) return workshopId ? phpServices.members(workshopId) : []
   if (!supabase) return []
   const { data, error } = await supabase
     .from('user_profiles')
@@ -162,9 +165,10 @@ async function invokeAdminEdgeFunction(payload) {
 }
 
 export async function createNewWorkshop({ userId, name, legal_name, tax_id, phone, whatsapp, email, address }) {
-  if (!supabase || !userId) throw new Error('Debés iniciar sesión para registrar un taller.')
+  if ((!supabase && !phpServices) || !userId) throw new Error('Debés iniciar sesión para registrar un taller.')
   const v = validateWorkshopInput({ name })
   if (!v.valid) throw new Error(v.error)
+  if (phpServices) return phpServices.createWorkshop(v.name,{legal_name,tax_id,phone,whatsapp,email,address})
 
   // 1. Intentar primero mediante la Edge Function segura (que crea el taller y asigna role = 'owner' en el servidor)
   try {
@@ -227,6 +231,7 @@ export async function upsertWorkshopMember({
   if (!check.valid) throw new Error(check.error)
 
   // Ejecución exclusivamente mediante Edge Function del servidor (las políticas RLS bloquean escrituras directas en workshop_members desde el frontend)
+  if (phpServices) return phpServices.setRole(workshopId,check.targetUserId,check.role)
   await invokeAdminEdgeFunction({
     action: 'assign_member',
     workshopId,
@@ -255,6 +260,7 @@ export async function removeMemberFromWorkshop({
   if (!check.valid) throw new Error(check.error)
 
   // Ejecución exclusivamente mediante Edge Function del servidor
+  if (phpServices) return phpServices.removeMember(workshopId,targetUserId)
   await invokeAdminEdgeFunction({
     action: 'remove_member',
     workshopId,
@@ -301,6 +307,7 @@ export async function inviteOrCreateWorkshopUser({
   }
 
   const redirectTo = buildInvitationRedirect(globalThis.window?.location, import.meta.env.BASE_URL)
+  if (phpServices && client===supabase) return phpServices.invite(workshopId,cleanEmail,targetRole)
   return await sendWorkshopInvitation({
     action: 'invite_user',
     callerId,

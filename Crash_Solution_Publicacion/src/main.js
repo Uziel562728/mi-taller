@@ -22,6 +22,8 @@ import {
 } from './lib/auth-callback.js'
 import { fetchAllPages } from './lib/paged-query.js'
 import { supabase, isSupabaseConfigured } from './lib/supabase.js'
+import { phpApi, phpServices } from './lib/backend-mode.js'
+import { capturePhpPasswordLink } from './lib/php-api.js'
 import {
   ROLE_LABELS,
   isSessionExpired,
@@ -92,6 +94,7 @@ import {
 import * as budgetDeliveryStaticModule from './lib/budget-delivery.js'
 import {
   saveOfflineJob,
+  computeJobContentHash,
   getOfflineJobsForScope,
   migrateLegacyLocalStorageJobs,
   enqueueJobSyncOperation,
@@ -410,8 +413,46 @@ function prepareBudgetDelivery() {
   return Promise.resolve(budgetDeliveryModule)
 }
 let initialRecoveryRequested = isPasswordSetupCallback(window.location)
+let phpResetToken = phpApi ? capturePhpPasswordLink(window) : null
+let phpMovementAttempt = null
+let phpDraftWrites=Promise.resolve()
+let phpDraftWriteCount=0
+let phpDraftWriteFailed=false
+// The legacy inline handlers also invoke this hook directly. PHP builds never
+// write customer records into the old unscoped localStorage key.
+function persistPhpDrafts(schedule=true) {
+  const userId=appAuthState.user?.id
+  const workshopId=getActiveMembership()?.workshop_id
+  if(!userId||!workshopId||isSessionExpired(appAuthState.session))return false
+  const jobs=JSON.parse(JSON.stringify(schedule?(window.active?[window.active]:[]):(window.store?.jobs||[])))
+  const scope=routeScope()
+  phpDraftWriteCount++
+  phpDraftWrites=phpDraftWrites.then(async()=>{
+    if(routeScope()!==scope)throw new Error('El taller activo cambió antes del guardado.')
+    const pending=new Map((await getPendingSyncOperations(userId,workshopId)).map(o=>[o.entityId,o]))
+    for(const job of jobs){
+      if(job.rec?.cliente?.trim()&&job.rec?.patente?.trim()){
+        // Avoid re-enqueuing confirmed records when exporting/printing/importing.
+        if(!pending.has(job.id)&&job.cloudRevision>0&&job.cloudHash===computeJobContentHash(job))continue
+        await enqueueJobSyncOperation({userId,workshopId,job})
+      }else await saveOfflineJob({userId,workshopId,job,syncStatus:'pending'})
+    }
+    await refreshOfflineQueueStatus()
+    if(schedule&&routeScope()===scope&&appAuthState.isOnline){
+      clearTimeout(window.__jobCloudTimer)
+      window.__jobCloudTimer=setTimeout(()=>{window.__jobCloudTimer=null;syncPendingJobsWithSupabase()},800)
+    }
+  }).catch(err=>{phpDraftWriteFailed=true;window.toast?.('No se pudo guardar el borrador: '+err.message)})
+    .finally(()=>{phpDraftWriteCount--})
+  return true
+}
+if(phpApi){
+  window.persistPhpDrafts=persistPhpDrafts
+  window.addEventListener('beforeunload',e=>{if(phpDraftWriteCount||phpDraftWriteFailed){e.preventDefault();e.returnValue=''}})
+}
 const routeScope = () => `${appAuthState.user?.id || 'anonymous'}:${getActiveMembership()?.workshop_id || '-'}`
 function clearWorkshopReadState() {
+  phpMovementAttempt = null
   clearScreenNotices()
   document.getElementById('syncNotice')?.replaceChildren()
   const syncNotice = document.getElementById('syncNotice')
@@ -677,6 +718,11 @@ function setSettingsAlert(type, message) {
 }
 
 export function switchAuthMode(mode, alertMsg = '') {
+  if (phpApi && mode !== 'update-password') {
+    phpResetToken=null
+    appAuthState.passwordFlowContext=null
+    if (window.location.hash.startsWith('#update-password')) window.history.replaceState(null,'',window.location.pathname+window.location.search)
+  }
   appAuthState.authMode = mode
   renderAuthScreen()
   if (alertMsg) setAuthAlert('info', alertMsg)
@@ -705,7 +751,7 @@ function renderAuthScreen() {
   const isFlowBlocked = Boolean(
     isUpdatePass &&
       flowCtx &&
-      (flowCtx.blocked || !flowCtx.verified || hasIdentityMismatch)
+      (flowCtx.blocked || (!flowCtx.verified && !phpResetToken) || hasIdentityMismatch)
   )
   const validatedEmail = String(
     (flowCtx?.verified ? flowCtx?.email : '') || appAuthState.user?.email || ''
@@ -789,12 +835,12 @@ function renderAuthScreen() {
                 <label>Correo electrónico <span class="required">*</span>
                   <input id="regEmail" type="email" required autocomplete="email" placeholder="nombre@taller.com">
                 </label>
-                <label>Contraseña (mínimo 8 caracteres) <span class="required">*</span>
+                ${phpApi ? '<p class="subtitle">Te enviaremos un enlace para crear tu contraseña.</p>' : `<label>Contraseña (mínimo 8 caracteres) <span class="required">*</span>
                   <input id="regPassword" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres">
                 </label>
                 <label>Confirmar contraseña <span class="required">*</span>
                   <input id="regConfirm" type="password" required minlength="8" autocomplete="new-password" placeholder="Repetí tu contraseña">
-                </label>
+                </label>`}
                 <button type="submit" class="button primary" id="regSubmitBtn">Registrarme →</button>
               </form>`
             : ''
@@ -843,7 +889,7 @@ function renderAuthScreen() {
                   isInviteFlow ? 'Activar cuenta' : 'Guardar nueva contraseña'
                 }</button>
                 ${
-                  isFlowBlocked
+                  isFlowBlocked || phpResetToken
                     ? `<div class="auth-links">
                         <button type="button" class="text-button" id="backToLoginFromBlockedBtn">← Ir a iniciar sesión</button>
                       </div>`
@@ -896,7 +942,8 @@ async function handleLoginSubmit(e) {
     btn.textContent = 'Verificando credenciales…'
   }
   try {
-    await signInWithEmail(email, password)
+    const result=await signInWithEmail(email, password)
+    if (phpApi) await onSessionEstablished(result.session)
     window.toast?.('Sesión iniciada correctamente.')
   } catch (err) {
     setAuthAlert('error', err.message || 'No se pudo iniciar sesión.')
@@ -929,7 +976,7 @@ async function handleRegisterSubmit(e) {
     } else if (res.requiresEmailConfirmation) {
       switchAuthMode(
         'login',
-        '¡Cuenta creada! Si tu servidor solicita verificación de correo, confirmalo desde tu bandeja de entrada o iniciá sesión con tus datos.'
+        phpApi ? 'Si corresponde, recibirás un correo para crear tu contraseña. Revisá tu bandeja de entrada y Spam.' : '¡Cuenta creada! Si tu servidor solicita verificación de correo, confirmalo desde tu bandeja de entrada o iniciá sesión con tus datos.'
       )
     } else {
       window.toast?.('Cuenta creada y sesión iniciada.')
@@ -979,6 +1026,20 @@ async function handleUpdatePasswordSubmit(e) {
   const defaultBtnText = isInviteFlow ? 'Activar cuenta' : 'Guardar nueva contraseña'
 
   setAuthAlert('', '')
+
+  if (phpApi) {
+    if (!phpResetToken || !newPass || newPass.length<8 || newPass!==confirmPass) {
+      setAuthAlert('error','Ingresá dos contraseñas iguales de al menos 8 caracteres y usá un enlace válido.')
+      return
+    }
+    if (btn) btn.disabled=true
+    try {
+      await phpServices.finishPassword(phpResetToken,newPass)
+      switchAuthMode('login','Contraseña configurada. Iniciá sesión con tu correo y tu nueva clave.')
+    } catch(err) { setAuthAlert('error',err.message) }
+    finally { if(btn)btn.disabled=false }
+    return
+  }
 
   // 1. Bloquear inmediatamente si el contexto de invitación/recuperación fue invalidado o no está verificado
   if (flowCtx && (flowCtx.blocked || !flowCtx.verified)) {
@@ -1082,6 +1143,7 @@ export async function handleLogout() {
   const prevUserId = appAuthState.user?.id || null
   const activeMembership = getActiveMembership()
   try {
+    if(phpApi){await phpDraftWrites;if(phpDraftWriteFailed)throw new Error('Hay un borrador sin guardar. Exportá un respaldo antes de salir.')}
     if (prevUserId) {
       const unsynced = await getUnsyncedSummaryForUser(prevUserId)
       if (unsynced.totalUnsynced > 0 && typeof window.confirm === 'function') {
@@ -1096,7 +1158,8 @@ export async function handleLogout() {
 
     await lockOfflineDataOnLogout({
       userId: prevUserId,
-      workshopId: activeMembership?.workshop_id || null
+      workshopId: activeMembership?.workshop_id || null,
+      ...(phpApi?{storageObj:null}:{})
     })
     resetHeaderBrandToGeneric()
     clearPendingEmailChange()
@@ -1110,7 +1173,14 @@ export async function handleLogout() {
     appAuthState.activeWorkshopId = null
     appAuthState.activeWorkshopProfile = null
     localStorage.removeItem('mitaller_active_workshop_id')
-    await signOutUser()
+    if (phpApi) {
+      try {await signOutUser()} catch(err) {
+        // A failed network logout must not leave private data open in the UI.
+        await handleExpiredSession()
+        setAuthAlert('error','No se pudo confirmar el cierre de sesión en el servidor. Cerrá esta pestaña y volvé a intentarlo con conexión.')
+        return
+      }
+    } else await signOutUser()
     appAuthState.authMode = 'login'
     appAuthState.session = null
     appAuthState.user = null
@@ -1143,6 +1213,7 @@ function getCurrentActiveScreenName() {
 
 export async function preparePwaUpdate() {
   if (window.saveLocal?.(false) === false) return false
+  if(phpApi){await phpDraftWrites;if(phpDraftWriteFailed)return false}
   persistCurrentNavigationState()
   const membership = getActiveMembership()
   if (appAuthState.user?.id && membership?.workshop_id && window.active) {
@@ -1394,11 +1465,11 @@ export function renderConflictResolutionNotice() {
     <div style="display:flex;flex-direction:column;gap:10px">
       <div>
         <b>⚠️ Diferencia de versiones detectada en ${esc(plate)} (${esc(client)})</b><br>
-        <span>Otro dispositivo guardó una versión más reciente mientras trabajabas en este vehículo. Elegí cómo querés continuar para no perder información:</span>
+        <span>${c.remoteDeleted?'El trabajo ya no existe en el servidor. Elegí si querés recuperarlo, conservar una copia nueva o aceptar la eliminación.':'Otro dispositivo guardó una versión más reciente mientras trabajabas en este vehículo. Elegí cómo querés continuar para no perder información:'}</span>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="button primary small-btn" id="resolveKeepLocalBtn" style="text-decoration:none;color:#fff">Conservar mi edición actual</button>
-        <button type="button" class="button secondary small-btn" id="resolveKeepRemoteBtn" style="text-decoration:none">Usar versión guardada en otro dispositivo</button>
+        <button type="button" class="button secondary small-btn" id="resolveKeepRemoteBtn" style="text-decoration:none">${c.remoteDeleted?'Aceptar eliminación del servidor':'Usar versión guardada en otro dispositivo'}</button>
         <button type="button" class="button secondary small-btn" id="resolveKeepBothBtn" style="text-decoration:none">Conservar ambas (crear copia)</button>
       </div>
     </div>
@@ -1417,7 +1488,7 @@ export function renderConflictResolutionNotice() {
       noticeEl.hidden = true
       await syncPendingJobsWithSupabase({ manual: true })
       await loadWorkshopJobsFromSupabase()
-      window.toast?.('Diferencia resuelta y trabajo sincronizado correctamente.')
+      window.toast?.('Diferencia resuelta. Revisá el estado de sincronización.')
     } catch (err) {
       window.toast?.(err.message || 'No se pudo resolver la diferencia.')
     }
@@ -1765,6 +1836,7 @@ export async function switchActiveWorkshop(targetWorkshopId) {
   const userId = appAuthState.user?.id
   const previousMembership = getActiveMembership()
   const previousWorkshopId = previousMembership?.workshop_id || appAuthState.activeWorkshopId
+  if(phpApi){await phpDraftWrites;if(phpDraftWriteFailed){window.toast?.('Guardá un respaldo antes de cambiar de taller.');return false}}
 
   // 1. Conservar navegación y borradores del taller anterior antes de cambiar
   if (userId && previousWorkshopId) {
@@ -1911,7 +1983,7 @@ export async function syncActiveWorkshopToLegacyStore({ useMembership = false } 
 
 export async function syncPendingJobsWithSupabase({ manual = false } = {}) {
   const activeMembership = getActiveMembership()
-  if (!supabase || !appAuthState.user?.id || !activeMembership?.workshop_id) {
+  if ((!supabase && !phpApi) || !appAuthState.user?.id || !activeMembership?.workshop_id) {
     if (manual) {
       window.toast?.('Seleccioná un taller activo para sincronizar.')
     }
@@ -1937,10 +2009,14 @@ export async function syncPendingJobsWithSupabase({ manual = false } = {}) {
   }
 
   // Si hay un guardado en espera (debounce) del trabajo abierto, encolarlo antes de sincronizar
+  if (phpApi) {
+    await phpDraftWrites
+    if(phpDraftWriteFailed)return null
+  }
   if (window.__jobCloudTimer) {
     clearTimeout(window.__jobCloudTimer)
     window.__jobCloudTimer = null
-    if (window.active?.rec?.cliente?.trim() && window.active?.rec?.patente?.trim()) {
+    if (!phpApi && window.active?.rec?.cliente?.trim() && window.active?.rec?.patente?.trim()) {
       await enqueueJobSyncOperation({
         userId: appAuthState.user.id,
         workshopId: activeMembership.workshop_id,
@@ -1956,6 +2032,7 @@ export async function syncPendingJobsWithSupabase({ manual = false } = {}) {
   try {
     const result = await processSyncQueue({
       supabaseClient: supabase,
+      phpApi,
       session: appAuthState.session,
       userId: appAuthState.user.id,
       workshopId: activeMembership.workshop_id,
@@ -1968,7 +2045,7 @@ export async function syncPendingJobsWithSupabase({ manual = false } = {}) {
 
     if (result.conflicts > 0) {
       window.toast?.('Se detectó una diferencia con otra edición guardada. Elegí cómo continuar en el aviso superior.')
-    } else if (result.failed > 0) {
+    } else if (result.failed > 0 || result.errors?.length || result.abortedReason) {
       window.toast?.(
         'No se pudo completar la sincronización en este momento. Tus cambios siguen resguardados en este dispositivo.'
       )
@@ -1984,6 +2061,20 @@ export async function syncPendingJobsWithSupabase({ manual = false } = {}) {
       window.toast?.('No hay cambios pendientes para sincronizar. Todo está al día.')
     }
 
+    if (phpApi && result.synced && appAuthState.user?.id && activeMembership.workshop_id===getActiveMembership()?.workshop_id) {
+      const jobs=await getOfflineJobsForScope(appAuthState.user.id,activeMembership.workshop_id)
+      const versions=new Map(jobs.map(j=>[j.id,j]))
+      for(const job of window.store?.jobs||[]){
+        const saved=versions.get(job.id)
+        if(saved&&saved.cloudRevision>=(job.cloudRevision||0)){
+          job.cloudRevision=saved.cloudRevision
+          if(computeJobContentHash(job)===computeJobContentHash(saved)){
+            job.cloudHash=saved.cloudHash
+            job.syncStatus=saved.syncStatus
+          }
+        }
+      }
+    }
     return result
   } catch (err) {
     appAuthState.isSyncingOfflineQueue = false
@@ -2036,12 +2127,13 @@ async function loadWorkshopJobsUncached() {
   const workshopId = activeMembership.workshop_id
 
   // 1. Migrar de forma verificada trabajos previos de localStorage a IndexedDB sin sobrescribir localStorage ni duplicar
-  await migrateLegacyLocalStorageJobs({ userId, workshopId })
+  // Unscoped legacy data must be imported explicitly during the migration.
+  if (!phpApi) await migrateLegacyLocalStorageJobs({ userId, workshopId })
 
   // 2. Cargar inmediatamente los trabajos persistidos en IndexedDB para este usuario y taller (permite uso inmediato sin internet)
   const localIndexedDbJobs = await getOfflineJobsForScope(userId, workshopId)
   if (appAuthState.user?.id !== userId || getActiveMembership()?.workshop_id !== workshopId) return
-  if (localIndexedDbJobs.length > 0) {
+  if (localIndexedDbJobs.length > 0 || phpApi) {
     window.store.jobs = localIndexedDbJobs.map(j => (window.adaptJob ? window.adaptJob(j) : j))
     syncActiveJobReferenceInMemory()
     if (window.screen === 'jobs') {
@@ -2054,7 +2146,7 @@ async function loadWorkshopJobsUncached() {
   await refreshOfflineQueueStatus()
   renderHeaderNavigation()
 
-  if (!appAuthState.isOnline || !supabase) {
+  if (!appAuthState.isOnline || (!supabase && !phpApi)) {
     return
   }
 
@@ -2062,7 +2154,7 @@ async function loadWorkshopJobsUncached() {
   await syncPendingJobsWithSupabase()
 
   try {
-    const data = await fetchAllPages(() => supabase
+    const data = phpApi ? await phpServices.jobs(workshopId) : await fetchAllPages(() => supabase
       .from('jobs')
       .select('id, workshop_id, job_number, status, revision, payload, customer_name, vehicle_plate, created_at, updated_at')
       .eq('workshop_id', workshopId)
@@ -2120,7 +2212,7 @@ async function loadWorkshopJobsUncached() {
     await refreshOfflineQueueStatus()
     renderHeaderNavigation()
   } catch (err) {
-    if (String(err?.message || '').toLowerCase().includes('jwt expired')) await handleExpiredSession()
+    if ((phpApi && (err?.status===401 || err?.status===403)) || String(err?.message || '').toLowerCase().includes('jwt expired')) await handleExpiredSession()
     console.warn('Error al cargar trabajos desde Supabase (usando copia local IndexedDB):', err)
   }
 }
@@ -2144,7 +2236,7 @@ export async function saveActiveJobToSupabase(job) {
     renderHeaderNavigation()
 
     // 2. Si no hay conexión, conservar en la cola local
-    if (!appAuthState.isOnline || !supabase) {
+    if (!appAuthState.isOnline || (!supabase && !phpApi)) {
       return
     }
 
@@ -3034,12 +3126,17 @@ export async function renderStockScreen(options = {}) {
       btn.textContent = 'Registrando movimiento…'
     }
     try {
+      const movementScope=JSON.stringify([routeScope(),movItem.id,quantityChange,reason])
+      if (phpApi && phpMovementAttempt?.scope!==movementScope) phpMovementAttempt={scope:movementScope,id:crypto.randomUUID()}
       const updatedRow = await recordStockMovement({
+        workshopId:movItem.workshop_id,
+        operationId:phpApi?phpMovementAttempt.id:undefined,
         itemId: movItem.id,
         currentQuantity: movItem.quantity,
         quantityChange,
         reason
       })
+      phpMovementAttempt=null
       if (updatedRow?.id) {
         appAuthState.stockItems = appAuthState.stockItems.map(i => (i.id === updatedRow.id ? { ...i, ...updatedRow } : i))
       }
@@ -3598,7 +3695,7 @@ export async function renderAdminScreen() {
     try {
       const [members, profiles] = await Promise.all([
         fetchAdminWorkshopMembers(activeWorkshop.id),
-        fetchKnownUserProfiles()
+        fetchKnownUserProfiles(activeWorkshop.id)
       ])
       if (routeScope() !== expectedScope) return
       appAuthState.adminMembers = members
@@ -4002,7 +4099,7 @@ export async function renderAdminScreen() {
       })
       if (routeScope() !== invitationScope) return
       await renderAdminScreen()
-      setAdminAlert('success', result.duplicateSuppressed
+      setAdminAlert(result.mail_accepted===false?'error':'success', result.mail_accepted===false ? result.message : result.duplicateSuppressed
         ? 'Esta invitación ya fue procesada. No se envió otro correo.'
         : 'Invitación procesada y acceso al taller asignado. El integrante debe abrir el enlace del correo para configurar su contraseña; puede revisar también Spam.')
     } catch (err) {
@@ -4132,6 +4229,7 @@ export async function renderSettingsScreen() {
         <p class="subtitle">Actualizá la clave de acceso de tu cuenta (<span id="settingsPasswordAccountEmail">${esc(currentUserEmail || 'usuario autenticado')}</span>).</p>
 
         <form id="settingsPasswordForm" class="auth-form" style="margin-top:16px">
+          ${phpApi ? '<label>Contraseña actual <span class="required">*</span><input id="settingsCurrentPassword" type="password" required autocomplete="current-password"></label>' : ''}
           <label>Nueva contraseña (mínimo 8 caracteres) <span class="required">*</span>
             <input id="settingsNewPassword" type="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres">
           </label>
@@ -4156,12 +4254,12 @@ export async function renderSettingsScreen() {
             }
           </div>
 
-          <form id="settingsEmailForm" class="auth-form" novalidate style="margin-top:14px">
+          ${phpApi ? '<p class="muted">El cambio de correo aún no está habilitado en esta versión de prueba.</p>' : `<form id="settingsEmailForm" class="auth-form" novalidate style="margin-top:14px">
             <label for="settingsNewEmail">Nuevo correo electrónico <span class="required">*</span>
               <input id="settingsNewEmail" type="email" required autocomplete="email" maxlength="254" placeholder="nuevo@correo.com">
             </label>
             <button type="submit" class="button secondary" id="settingsUpdateEmailBtn">Cambiar correo electrónico</button>
-          </form>
+          </form>`}
         </div>
 
         <details class="quiet-details" open>
@@ -4224,7 +4322,12 @@ export async function renderSettingsScreen() {
       btn.textContent = 'Actualizando contraseña…'
     }
     try {
-      await updateUserPassword(newPass, confirmPass)
+      await updateUserPassword(newPass, confirmPass,{currentPassword:document.getElementById('settingsCurrentPassword')?.value})
+      if (phpApi) {
+        await handleExpiredSession()
+        setAuthAlert('success','Contraseña actualizada. Volvé a iniciar sesión.')
+        return
+      }
       const newInput = document.getElementById('settingsNewPassword')
       const confirmInput = document.getElementById('settingsConfirmPassword')
       if (newInput) newInput.value = ''
@@ -4349,6 +4452,20 @@ export async function renderSettingsScreen() {
 }
 
 async function handleExpiredSession() {
+  if (phpApi) {
+    const previousUser=appAuthState.user?.id
+    phpServices.forget()
+    await phpDraftWrites
+    if(previousUser) await lockOfflineDataOnLogout({userId:previousUser,workshopId:getActiveMembership()?.workshop_id,storageObj:null}).catch(()=>{})
+    clearWorkshopReadState()
+    clearNavigationState()
+    if(window.store){window.store.jobs=[];window.store.activeId=null}
+    window.active=null
+    appAuthState.authMode='login'
+    appAuthState.passwordFlowContext=null
+    phpResetToken=null
+    routeInitializedFor=null
+  }
   resetHeaderBrandToGeneric()
   privateReadCache.clear()
   appAuthState.session = null
@@ -4367,6 +4484,13 @@ export async function enforceRouteProtection(expiredMessage = '') {
   const authScreen = document.getElementById('authScreen')
   const mainApp = document.getElementById('mainAppContainer')
   const flowCtx = appAuthState.passwordFlowContext
+  if (phpResetToken) {
+    appAuthState.authMode='update-password'
+    if(mainApp)mainApp.hidden=true
+    if(authScreen){authScreen.hidden=false;renderAuthScreen()}
+    renderHeaderNavigation()
+    return
+  }
 
   if (flowCtx?.blocked) {
     appAuthState.authMode = 'update-password'
@@ -5298,13 +5422,13 @@ export async function initAuthAndAdmin() {
   initialRecoveryRequested = initialRecoveryRequested || Boolean(callbackInfo.isPasswordSetupFlow)
   wireEnhancedBudgetAndSettings()
 
-  if (!isSupabaseConfigured || !supabase) {
+  if (!phpApi && (!isSupabaseConfigured || !supabase)) {
     await enforceRouteProtection('Faltan configurar las variables de entorno de Supabase.')
     return
   }
 
   const originalSaveLocal = window.saveLocal
-  if (typeof originalSaveLocal === 'function' && !window.__supabaseSaveWrapped) {
+  if (!phpApi && typeof originalSaveLocal === 'function' && !window.__supabaseSaveWrapped) {
     window.__supabaseSaveWrapped = true
     window.saveLocal = function (schedule = true) {
       const ok = originalSaveLocal(schedule)
@@ -5316,6 +5440,24 @@ export async function initAuthAndAdmin() {
       }
       return ok
     }
+  }
+
+  if (phpApi) {
+    initialRecoveryRequested=false
+    bindOfflineListeners()
+    if (phpResetToken) {
+      appAuthState.passwordFlowContext={flowType:'recovery',verified:false}
+      await enforceRouteProtection()
+      return
+    }
+    if(window.location.hash.startsWith('#update-password')){
+      window.history.replaceState(null,'',window.location.pathname+window.location.search)
+      await enforceRouteProtection('El enlace no es válido o ya no está disponible. Solicitá uno nuevo.')
+      return
+    }
+    try {await onSessionEstablished(await phpServices.bootstrap())}
+    catch(err){await enforceRouteProtection(err.status===401?'':err.message)}
+    return
   }
 
   // Si se abrió un enlace de invitación o recuperación mientras había otro usuario conectado en memoria,
@@ -5578,6 +5720,11 @@ export async function initAuthAndAdmin() {
     }
   })
 
+  bindOfflineListeners()
+  getAppRouter()
+}
+
+function bindOfflineListeners() {
   if (!window.__dev26OfflineListenersBound) {
     window.__dev26OfflineListenersBound = true
 
@@ -5591,13 +5738,17 @@ export async function initAuthAndAdmin() {
     window.addEventListener('online', async () => {
       appAuthState.isOnline = true
       renderHeaderNavigation()
+      if (phpApi && appAuthState.user) {
+        try {await phpServices.verify()} catch(err) {
+          if(err.status===401||err.status===403) await handleExpiredSession()
+          return
+        }
+      }
       window.toast?.('Conexión a Internet recuperada. Sincronizando cambios pendientes…')
       await loadWorkshopJobsFromSupabase()
     })
   }
 
-  // popstate and hashchange are handled together by the shared app router.
-  getAppRouter()
 }
 
 if (typeof window !== 'undefined' && document.getElementById('authScreen')) {
