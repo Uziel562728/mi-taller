@@ -18,6 +18,8 @@ Los logos se sirven por `logo/read` con workshop_id y sesión verificada. `logo/
 
 El adaptador aislado `Crash_Solution_Publicacion/src/lib/php-api.js` implementa las llamadas de autenticación, presupuestos y movimientos de stock con cookies del mismo origen, sin almacenamiento de tokens de sesión en JavaScript. Incluye captura del enlace de recuperación y limpieza del fragmento. Aún no está importado por la interfaz productiva; las pruebas del adaptador se ejecutan con `node --test backend/tests/php-api.test.mjs`. No activar hasta completar los servicios restantes y verificar el comportamiento offline.
 
+`php-offline-transport.js` prepara la sincronización de una operación existente: verifica cuenta y taller, envía el identificador esperado para evitar escrituras después de un cambio de sesión y utiliza revisiones atómicas del servidor. Detecta contenido ya sincronizado, borrado remoto y conflictos concurrentes; nunca borra la cola local. Faltan integrarlo con la persistencia IndexedDB existente, los tres modos de resolución de conflictos, el ciclo de sesión de la interfaz y las pruebas de navegador. No activar el transporte automáticamente.
+
 Configurar `app_origin`, `app_url` y `mail_from` en el archivo privado. El envío usa PHP mail() (sendmail del hosting); deben verificarse la configuración y la entrega real de mensajes con cuentas de prueba. Programar limpieza periódica de filas vencidas de auth_sessions, auth_tokens y auth_throttle mediante el proveedor antes de publicar. No se enviaron correos reales.
 
 ## Prueba sin SSH

@@ -65,6 +65,16 @@ final class Domain
         return $rows;
     }
 
+    public function getJob(string $workshopId,string $id): ?array
+    {
+        self::validateUuid($id);
+        $this->member($workshopId);
+        $row=$this->run("SELECT j.* FROM jobs j JOIN workshop_members m ON m.workshop_id=j.workshop_id JOIN users u ON u.id=m.user_id WHERE j.workshop_id=? AND j.id=? AND m.user_id=? AND u.status='active'",[$workshopId,$id,$this->actorId])->fetch();
+        if(!$row)return null;
+        $row['payload']=json_decode($row['payload'],false,512,JSON_THROW_ON_ERROR);
+        return $row;
+    }
+
     public function saveJob(string $workshopId, string $id, int $baseRevision, array $data): int
     {
         self::validateUuid($id);

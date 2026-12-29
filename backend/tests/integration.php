@@ -39,6 +39,8 @@ $a=new Domain($db,$owner); $s=new Domain($db,$staff); $b=new Domain($db,$other);
 $data=['status'=>'Borrador','payload'=>(object)['test'=>true],'local_id'=>'local1'];
 check($a->saveJob($w,$job,0,$data)===1,'Create revision');
 check($s->saveJob($w,$job,1,$data)===2,'Update revision');
+check((int)$a->getJob($w,$job)['revision']===2,'Read exact job revision');
+fails(403,fn()=>$b->getJob($w,$job));
 fails(409,fn()=>$a->saveJob($w,$job,1,$data));
 fails(403,fn()=>$b->listJobs($w)); fails(403,fn()=>$b->saveJob($w,$job,2,$data));
 fails(403,fn()=>$s->deleteJob($w,$job,2));

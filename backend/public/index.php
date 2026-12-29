@@ -48,7 +48,7 @@ function mailLink(array $config,string $email,string $token): bool {
 }
 $route=$_GET['route']??''; $method=$_SERVER['REQUEST_METHOD']??'';
 if (!is_string($route)) respond(['error'=>'Ruta inválida'],400);
-$routes=['health'=>'GET','auth/session'=>'GET','auth/login'=>'POST','auth/logout'=>'POST','auth/register'=>'POST','auth/reset'=>'POST','auth/finish'=>'POST','auth/password'=>'POST','profile/update'=>'POST','workshop/create'=>'POST','workshop/read'=>'POST','workshop/update'=>'POST','logo/read'=>'GET','logo/upload'=>'POST','admin/members'=>'POST','admin/role'=>'POST','admin/remove'=>'POST','admin/invite'=>'POST','jobs/list'=>'POST','jobs/save'=>'POST','jobs/delete'=>'POST','stock/movement'=>'POST','stock/list'=>'POST','stock/save'=>'POST','stock/archive'=>'POST','stock/movements'=>'POST'];
+$routes=['health'=>'GET','auth/session'=>'GET','auth/login'=>'POST','auth/logout'=>'POST','auth/register'=>'POST','auth/reset'=>'POST','auth/finish'=>'POST','auth/password'=>'POST','profile/update'=>'POST','workshop/create'=>'POST','workshop/read'=>'POST','workshop/update'=>'POST','logo/read'=>'GET','logo/upload'=>'POST','admin/members'=>'POST','admin/role'=>'POST','admin/remove'=>'POST','admin/invite'=>'POST','jobs/list'=>'POST','jobs/get'=>'POST','jobs/save'=>'POST','jobs/delete'=>'POST','stock/movement'=>'POST','stock/list'=>'POST','stock/save'=>'POST','stock/archive'=>'POST','stock/movements'=>'POST'];
 if (!isset($routes[$route])) respond(['error'=>'Ruta inexistente'],404);
 if ($method!==$routes[$route]) {header('Allow: '.$routes[$route]);respond(['error'=>'Método no permitido'],405);}
 try {
@@ -81,6 +81,7 @@ try {
     }
     if ($route==='auth/logout') {$auth->logout($token);cookie('');respond(['ok'=>true]);}
     $user=$auth->user($token);
+    if(isset($data['expected_user_id'])&&field($data,'expected_user_id')!==$user['id']) throw new DomainError(403,'La cuenta activa cambió.');
     if ($route==='auth/session') respond(['ok'=>true,'user'=>$user,'profile'=>$auth->profile($user['id']),'workshops'=>$auth->workshops($user['id'])]);
     if ($route==='auth/password') {
         $auth->changePassword($token,field($data,'current_password'),field($data,'password'),$ip);
@@ -129,6 +130,8 @@ try {
             respond(['ok'=>true,'movements'=>$domain->listMovements($workshop,isset($data['stock_item_id'])?field($data,'stock_item_id'):null,is_int($data['limit']??null)?$data['limit']:60)]);
         case 'jobs/list':
             respond(['ok'=>true,'jobs'=>$domain->listJobs($workshop,is_int($data['limit']??null)?$data['limit']:50,is_int($data['offset']??null)?$data['offset']:0)]);
+        case 'jobs/get':
+            respond(['ok'=>true,'job'=>$domain->getJob($workshop,field($data,'id'))]);
         case 'jobs/save':
             respond(['ok'=>true,'revision'=>$domain->saveJob($workshop,field($data,'id'),revision($data),$data)]);
         case 'jobs/delete':

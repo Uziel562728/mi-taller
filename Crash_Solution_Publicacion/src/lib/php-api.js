@@ -79,10 +79,11 @@ export function createPhpApi({ endpoint, origin = globalThis.location?.origin, f
     archiveStock: (workshop_id,id,archive=true) => request('stock/archive',{workshop_id,id,archive}),
     listMovements: (workshop_id,stock_item_id=null,limit=60) => request('stock/movements',{workshop_id,stock_item_id,limit}),
     listJobs: (workshop_id, { limit = 50, offset = 0 } = {}) => request('jobs/list', { workshop_id, limit, offset }),
-    saveJob: (workshop_id, id, revision, data) => request('jobs/save', {
+    getJob: (workshop_id,id,expected_user_id) => request('jobs/get',{workshop_id,id,expected_user_id}),
+    saveJob: (workshop_id, id, revision, data,expected_user_id) => request('jobs/save', {
       local_id: data.local_id ?? null, job_number: data.job_number ?? null,
       customer_name: data.customer_name ?? null, vehicle_plate: data.vehicle_plate ?? null,
-      status: data.status, payload: data.payload, workshop_id, id, revision
+      status: data.status, payload: data.payload, workshop_id, id, revision,expected_user_id
     }),
     deleteJob: (workshop_id, id, revision) => request('jobs/delete', { workshop_id, id, revision }),
     recordMovement: (workshop_id, stock_item_id, id, quantity_change, reason) =>
