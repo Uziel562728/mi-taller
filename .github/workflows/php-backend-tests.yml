@@ -32,6 +32,8 @@ jobs:
           php8.3 --version
       - name: PHP syntax
         run: find backend -name '*.php' -print0 | xargs -0 -n 1 php8.3 -l
+      - name: Frontend PHP adapter
+        run: node --test backend/tests/php-api.test.mjs
       - name: Integration tests on disposable MySQL
         env:
           MITALLER_TEST_DB: mitaller_test

@@ -14,6 +14,8 @@ Aplicar `002_auth.sql` después de `001_initial.sql`. Las contraseñas usan bcry
 
 Rutas: `auth/login`, `auth/logout`, `auth/register`, `auth/reset`, `auth/finish`, `auth/password` (POST JSON) y `auth/session` (GET). Se invocan mediante `index.php?route=...`. El token de recuperación se transmite en fragmento de URL, no como parámetro de consulta; la interfaz futura debe retirarlo inmediatamente de la barra y enviarlo en el cuerpo JSON junto a la nueva contraseña. El registro solicita email, display_name y phone opcional; la contraseña se establece al verificar el enlace. No se implementan todavía cambio de email, invitaciones administrativas ni administración de miembros.
 
+El adaptador aislado `Crash_Solution_Publicacion/src/lib/php-api.js` implementa las llamadas de autenticación, presupuestos y movimientos de stock con cookies del mismo origen, sin almacenamiento de tokens de sesión en JavaScript. Incluye captura del enlace de recuperación y limpieza del fragmento. Aún no está importado por la interfaz productiva; las pruebas del adaptador se ejecutan con `node --test backend/tests/php-api.test.mjs`. No activar hasta completar los servicios restantes y verificar el comportamiento offline.
+
 Configurar `app_origin`, `app_url` y `mail_from` en el archivo privado. El envío usa PHP mail() (sendmail del hosting); deben verificarse la configuración y la entrega real de mensajes con cuentas de prueba. Programar limpieza periódica de filas vencidas de auth_sessions, auth_tokens y auth_throttle mediante el proveedor antes de publicar. No se enviaron correos reales.
 
 ## Prueba sin SSH
