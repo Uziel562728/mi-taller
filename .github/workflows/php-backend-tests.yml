@@ -1,0 +1,39 @@
+name: PHP backend migration tests
+on:
+  push:
+    branches: [feature/migracion-php-mysql]
+    paths: ['backend/**', '.github/workflows/php-backend-tests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-only-local-password
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: mitaller_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install PHP 8.3 and PDO MySQL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y php8.3-cli php8.3-mysql
+          php8.3 --version
+      - name: PHP syntax
+        run: find backend -name '*.php' -print0 | xargs -0 -n 1 php8.3 -l
+      - name: Integration tests on disposable MySQL
+        env:
+          MITALLER_TEST_DB: mitaller_test
+          MITALLER_TEST_PASSWORD: ci-only-local-password
+        run: php8.3 backend/tests/integration.php

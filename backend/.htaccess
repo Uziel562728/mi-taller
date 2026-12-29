@@ -1,0 +1,2 @@
+# Defense in depth. Only backend/public is intended to be web-accessible.
+Require all denied
